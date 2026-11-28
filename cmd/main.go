@@ -73,10 +73,15 @@ func loadPlugin(host *kernel.Host, p kernel.Plugin) {
 	}
 }
 
+// sidecarFeatures 当前 sidecar 实现的可选能力集合。
+// 声明前必须同时实现对应 REST 与 WS 契约（node-presence 对应 /nodes + node 主题）。
+var sidecarFeatures = []string{api.FeatureNodePresence}
+
 // makeAPIOptions 组装进程层注入给 api 插件的运行时选项
-func makeAPIOptions(token, mode, configPath, configError string) apiplugin.Options {
+func makeAPIOptions(token, mode, configPath, configError string, cfg *configv2.CanonicalConfig) apiplugin.Options {
 	return apiplugin.Options{
-		Token: token,
+		Token:  token,
+		Config: cfg,
 		Meta: api.Meta{
 			Protocol:    protocolVersion,
 			Version:     version,
@@ -136,6 +141,13 @@ func runAgent(configFile string) error {
 	for _, e := range cfgErrs.Errors {
 		syslog.Error("config item invalid, skipped", "err", utils.RedactText(e.Error()))
 	}
+	// D10：vtcp listen 的 host 在运行时被忽略（只取 port），与 link.as 不一致时
+	// 配置“能跑但语义误导”。这里只告警不拒绝，避免破坏既有配置。
+	for _, mm := range configv2.ListenHostMismatches(config) {
+		syslog.Warn("tunnel listen host differs from link 'as'; listen host is ignored at runtime",
+			"tunnel", mm.TunnelName, "alias", mm.Alias,
+			"listenHost", mm.ListenHost, "localAs", mm.LocalAs)
+	}
 
 	if managedMode && !config.API.Enable {
 		// 托管模式依赖 stdout 的 ready 控制行；API 关闭时进程无法完成握手，
@@ -172,7 +184,7 @@ func runAgent(configFile string) error {
 	}
 
 	if config.API.Enable {
-		startAPIPlugin(host, config.API, requestStop, makeAPIOptions(token, "normal", resolved, ""))
+		startAPIPlugin(host, config.API, requestStop, makeAPIOptions(token, "normal", resolved, "", config))
 	}
 
 	waitStop()
@@ -209,7 +221,7 @@ func runDegradedAgent(configPath, token, configError string) error {
 	for _, alias := range []string{"tcp", "tcp4", "tcp6"} {
 		loadPlugin(host, nettcp.New(alias))
 	}
-	startAPIPlugin(host, apiInfo, requestStop, makeAPIOptions(token, "degraded", configPath, configError))
+	startAPIPlugin(host, apiInfo, requestStop, makeAPIOptions(token, "degraded", configPath, configError, nil))
 
 	syslog.Warn("running in degraded mode — no networks or services loaded")
 

@@ -96,6 +96,8 @@ type statusDTO struct {
 	StartedAtMs int64  `json:"startedAtMs"` // API 服务器启动时刻（Unix 毫秒）；uptime 由客户端自行换算
 	ConfigPath  string `json:"configPath"`
 	ConfigError string `json:"configError,omitempty"`
+	// Features 是 additive 能力声明；旧客户端忽略未知字段，protocol 不因它升版。
+	Features []string `json:"features,omitempty"`
 }
 
 type ListeningPortDTO struct {

@@ -56,6 +56,8 @@ type flexNetwork struct {
 	tracker streamStateTracker
 }
 
+var _ PresenceNetwork = (*flexNetwork)(nil)
+
 // flexMeta stores metadata for reporting.
 type flexMeta struct {
 	scheme  string
@@ -198,6 +200,71 @@ func (fnet *flexNetwork) Ping(domain string, timeout time.Duration) (time.Durati
 		return 0, ErrNodeClosed
 	}
 	return pinger.PingDomain(domain, timeout)
+}
+
+//
+// PresenceNetwork 可选能力实现：把 flex 的 presence 视图转换为中立类型。
+// Session 负责断线重连后的自动重订阅与视图 reconcile，这里只做适配。
+//
+
+func (fnet *flexNetwork) WatchPresence(timeout time.Duration, domains ...string) ([]NodePresence, error) {
+	states, err := fnet.session.Watch(timeout, domains...)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]NodePresence, 0, len(states))
+	for _, st := range states {
+		out = append(out, nodePresenceOf(st))
+	}
+	return out, nil
+}
+
+func (fnet *flexNetwork) UnwatchPresence(timeout time.Duration, domains ...string) error {
+	return fnet.session.Unwatch(timeout, domains...)
+}
+
+func (fnet *flexNetwork) SetPresenceHandler(fn func(NodePresence)) {
+	if fn == nil {
+		fnet.session.SetPresenceHandler(nil)
+		return
+	}
+	// 适配层在 Session 的 presence 回调 goroutine 中调用 fn；fn 必须非阻塞。
+	fnet.session.SetPresenceHandler(func(ev packet.PresenceEvent) {
+		fn(NodePresence{
+			Domain:  ev.Domain,
+			Online:  ev.Online,
+			IP:      ev.IP,
+			Mac:     ev.Mac,
+			Version: ev.Version,
+		})
+	})
+}
+
+func (fnet *flexNetwork) GetPresence(domain string) (NodePresence, bool) {
+	st, ok := fnet.session.GetPresence(domain)
+	if !ok {
+		return NodePresence{}, false
+	}
+	return nodePresenceOf(st), true
+}
+
+func (fnet *flexNetwork) ListPresence() []NodePresence {
+	states := fnet.session.ListPresence()
+	out := make([]NodePresence, 0, len(states))
+	for _, st := range states {
+		out = append(out, nodePresenceOf(st))
+	}
+	return out
+}
+
+func nodePresenceOf(st packet.PresenceState) NodePresence {
+	return NodePresence{
+		Domain:  st.Domain,
+		Online:  st.Online,
+		IP:      st.IP,
+		Mac:     st.Mac,
+		Version: st.Version,
+	}
 }
 
 // GetStreamStates 实现 registry 的 streamStateProvider 可选接口。

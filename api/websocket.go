@@ -84,9 +84,16 @@ type WSHub struct {
 
 	topicsMu sync.Mutex
 	seqs     map[string]int64 // 主题 -> 已分配的最大序列号
+
+	// 主题订阅者计数：驱动按需观测（当前只有 node 主题：0→1 激活、1→0 停止）。
+	// 未发送订阅消息（topics=nil）的客户端不计入，因此不会因“接收全部事件”
+	// 的兼容客户端而偷偷激活观测。
+	topicCounts        map[string]int
+	onTopicSubscribers func(topic string, count int)
 }
 
 type WSClient struct {
+	hub    *WSHub
 	conn   *websocket.Conn
 	send   chan []byte
 	kicked chan struct{} // 可靠事件投递失败时关闭，通知 writePump 断连
@@ -103,9 +110,10 @@ type WSClient struct {
 
 func NewWSHub(log *slog.Logger) *WSHub {
 	return &WSHub{
-		clients: make(map[*WSClient]struct{}),
-		log:     log,
-		seqs:    make(map[string]int64),
+		clients:     make(map[*WSClient]struct{}),
+		log:         log,
+		seqs:        make(map[string]int64),
+		topicCounts: make(map[string]int),
 	}
 }
 
@@ -134,12 +142,93 @@ func (h *WSHub) tryAddClient(c *WSClient) bool {
 }
 
 func (h *WSHub) removeClient(c *WSClient) {
+	// 先复制主题集合（读取 c.mu），再进入 h.mu 临界区：
+	// 广播路径是 h.mu.RLock → c.mu.RLock，反过来会形成锁序反转。
+	c.mu.RLock()
+	topics := make([]string, 0, len(c.topics))
+	for t := range c.topics {
+		topics = append(topics, t)
+	}
+	c.mu.RUnlock()
+
 	h.mu.Lock()
-	defer h.mu.Unlock()
+	if _, ok := h.clients[c]; !ok {
+		h.mu.Unlock()
+		return
+	}
 	delete(h.clients, c)
 	// 扇出全程持读锁（broadcast/sendSnapshot），此处写锁与其互斥，
 	// 关闭 send 不会与推送交错
 	close(c.send)
+	changed := h.applyTopicDeltaLocked(nil, topics)
+	cb := h.onTopicSubscribers
+	h.mu.Unlock()
+
+	notifyTopicChanges(cb, changed)
+}
+
+// applyTopicDeltaLocked 在 h.mu 临界区内增减主题订阅计数（added/removed 均为集合），
+// 返回发生 0↔1 边界跃迁的主题 -> 新计数。调用方负责解锁与回调。
+//
+// 只在“首个订阅者出现/最后一个订阅者消失”时回调：多客户端订阅同一主题时
+// 不应重复激活观测（否则每次新增订阅者都会触发一次 Observe(true)）。
+func (h *WSHub) applyTopicDeltaLocked(added, removed []string) map[string]int {
+	changed := make(map[string]int)
+	for _, t := range added {
+		before := h.topicCounts[t]
+		h.topicCounts[t] = before + 1
+		if before == 0 {
+			changed[t] = 1
+		}
+	}
+	for _, t := range removed {
+		before := h.topicCounts[t]
+		if before <= 1 {
+			delete(h.topicCounts, t)
+			if before == 1 {
+				changed[t] = 0
+			}
+			continue
+		}
+		h.topicCounts[t] = before - 1
+	}
+	return changed
+}
+
+func notifyTopicChanges(cb func(topic string, count int), changed map[string]int) {
+	if cb == nil {
+		return
+	}
+	for topic, count := range changed {
+		cb(topic, count)
+	}
+}
+
+// noteTopicChange 在客户端主题订阅集全量替换后更新计数。
+// 调用方不得持有 c.mu/h.mu；old/new 为 nil 表示“不过滤”。
+func (h *WSHub) noteTopicChange(oldSet, newSet map[string]bool) {
+	if h == nil {
+		return
+	}
+	added := make([]string, 0, len(newSet))
+	removed := make([]string, 0, len(oldSet))
+	for t := range newSet {
+		if oldSet == nil || !oldSet[t] {
+			added = append(added, t)
+		}
+	}
+	for t := range oldSet {
+		if newSet == nil || !newSet[t] {
+			removed = append(removed, t)
+		}
+	}
+
+	h.mu.Lock()
+	changed := h.applyTopicDeltaLocked(added, removed)
+	cb := h.onTopicSubscribers
+	h.mu.Unlock()
+
+	notifyTopicChanges(cb, changed)
 }
 
 // Broadcast 广播可靠事件（生命周期/状态类）：客户端缓冲区满时踢掉该客户端
@@ -307,6 +396,12 @@ func (c *WSClient) setTopics(topics []string) []string {
 	c.events = nil
 	c.mu.Unlock()
 
+	// 订阅者计数变化必须覆盖“接收全部（topics=nil）→ 显式订阅”的路径：
+	// node 主题 0→1 时激活观测。
+	if c.hub != nil {
+		c.hub.noteTopicChange(old, set)
+	}
+
 	// 旧订阅为 nil（接收全部）时所有主题都视作"新增"，需要快照以建立基线
 	var added []string
 	for t := range set {
@@ -317,16 +412,22 @@ func (c *WSClient) setTopics(topics []string) []string {
 	return added
 }
 
-// setEvents 全量替换事件类型订阅集（v1 兼容路径）；设置后 topics 过滤失效
+// setEvents 全量替换事件类型订阅集（v1 兼容路径）；设置后 topics 过滤失效。
+// 从 topics 切到 events 时同步退出主题计数（可能触发 node 观测停止）。
 func (c *WSClient) setEvents(events []string) {
 	set := make(map[string]bool, len(events))
 	for _, e := range events {
 		set[e] = true
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	old := c.topics
 	c.events = set
 	c.topics = nil
+	c.mu.Unlock()
+
+	if c.hub != nil {
+		c.hub.noteTopicChange(old, nil)
+	}
 }
 
 // wsAuthorized 校验 WebSocket 访问凭证：
@@ -366,6 +467,7 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	}
 
 	client := &WSClient{
+		hub:        s.wsHub,
 		conn:       conn,
 		send:       make(chan []byte, wsSendBufferSize),
 		kicked:     make(chan struct{}),

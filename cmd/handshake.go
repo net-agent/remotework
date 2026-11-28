@@ -27,14 +27,15 @@ var managedMode bool
 
 // readyMsg C3 ready 控制消息，单行 JSON 写 stdout
 type readyMsg struct {
-	Type        string `json:"type"`
-	Protocol    int    `json:"protocol"`
-	Version     string `json:"version"`
-	Commit      string `json:"commit"`
-	API         string `json:"api"`
-	Mode        string `json:"mode"`
-	ConfigError string `json:"configError,omitempty"`
-	PID         int    `json:"pid"`
+	Type        string   `json:"type"`
+	Protocol    int      `json:"protocol"`
+	Version     string   `json:"version"`
+	Commit      string   `json:"commit"`
+	API         string   `json:"api"`
+	Mode        string   `json:"mode"`
+	ConfigError string   `json:"configError,omitempty"`
+	PID         int      `json:"pid"`
+	Features    []string `json:"features,omitempty"` // additive；Host 可忽略
 }
 
 // fatalMsg C3 fatal 控制消息
@@ -67,6 +68,7 @@ func printReady(apiAddr, mode, configError string) {
 		Mode:        mode,
 		ConfigError: configError,
 		PID:         os.Getpid(),
+		Features:    sidecarFeatures,
 	})
 }
 

@@ -26,6 +26,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		ConfigPath:  s.meta.ConfigPath,
 		// 配置错误可能回显带 authcode/userinfo 的畸形 URL，对外必须脱敏
 		ConfigError: redactText(s.meta.ConfigError),
+		Features:    s.features,
 	})
 }
 

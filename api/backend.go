@@ -43,6 +43,14 @@ type Backend interface {
 	SubscribeStreamEvents(buf int) (<-chan StreamLifecycleEvent, func())
 }
 
+// NodeBackend 是可选后端能力：远端 Node presence 观测（node-presence feature）。
+// 未实现该接口的 Backend 不会声明 feature，/nodes 返回空快照，node 主题不会激活观测。
+// ObserveNodes 必须非阻塞（内部异步执行 Watch）。
+type NodeBackend interface {
+	GetNodeSnapshot() NodeSnapshotDTO
+	ObserveNodes(observe bool)
+}
+
 // StreamAnnotation 单条流的归属标注：所属服务名与 pipe 配对标识
 type StreamAnnotation struct {
 	ServiceName string

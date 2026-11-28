@@ -24,6 +24,7 @@
 - **仅控制面** — 不代理任何数据流量，只提供状态查询和管理操作
 - **只读为主** — 大部分接口是状态查询，写操作仅有 `stop`、`loglevel`、手动关闭数据流和运行时挂载（link/tunnel）
 - **实时感知** — WebSocket 推送网络状态、服务状态、数据流变化等事件
+- **远端 Node 观测（可选能力）** — `features` 声明 `node-presence` 时，`node` 主题按需观测配置依赖的远端 Node 上下线（首个订阅者激活、最后一个退订停止）；`/nodes` 提供同构的只读快照
 - **零业务逻辑** — `api` 包只依赖 `Backend` 接口，不绑定具体运行时；实现由 `plugins/api` 提供，桥接 kernel 的 Catalog/EventBus
 
 ```
@@ -255,7 +256,8 @@ pprof 服务与 API 分离，但同样只允许回环地址：未指定 host 或
     "protocol": 3,
     "startedAtMs": 1708243200000,
     "configPath": "/abs/path/active-config.json",
-    "configError": ""
+    "configError": "",
+    "features": ["node-presence"]
   }
 }
 ```
@@ -269,6 +271,7 @@ pprof 服务与 API 分离，但同样只允许回环地址：未指定 host 或
 | `startedAtMs` | API 服务器启动时刻（Unix 毫秒）；uptime 由客户端自行换算 |
 | `configPath` | 当前配置文件路径 |
 | `configError` | 降级模式时的配置错误汇总；正常模式下省略（`omitempty`） |
+| `features` | additive 能力声明，当前为 `["node-presence"]`。旧客户端忽略；声明该 feature 表示 `/nodes` 与 WS `node` 主题同时可用 |
 
 ---
 
@@ -318,6 +321,62 @@ pprof 服务与 API 分离，但同样只允许回环地址：未指定 host 或
 字段说明见 [NetworkStateDTO](#networkstatedto)。
 
 注意：返回列表包含内置的 `tcp` 本地网络（`tcp4`/`tcp6` 已被过滤），其大部分字段为空值。上层应用通常可以过滤掉 `protocol` 为空的条目。
+
+---
+
+### GET /api/v1/nodes
+
+获取远端 Node 的观测快照（`node-presence` 能力，feature 门控）。响应 Data 与 WS 主题 `node` 的 `node.snapshot` 事件 **完全同构**。
+
+本接口是只读兜底/调试入口：**调用不会激活观测**。实时状态必须订阅 WS `node` 主题；观测生命周期由 WS 订阅者驱动（首个订阅者激活、最后一个退订停止）。
+
+**响应：**
+
+```json
+{
+  "ErrCode": 0,
+  "Data": {
+    "observing": true,
+    "nodes": [
+      {
+        "network": "office",
+        "domain": "db",
+        "state": "online",
+        "ip": 7,
+        "mac": "aa:bb:cc:dd:ee:ff",
+        "lastChangedAtMs": 1708243200123
+      },
+      {
+        "network": "home",
+        "domain": "nas",
+        "state": "unknown",
+        "reason": "link_not_online",
+        "lastChangedAtMs": 1708243200456
+      }
+    ],
+    "dependencies": [
+      {
+        "tunnelId": "c45a8ffb-1a5f-4f78-b9ef-a0e7189bd8c1",
+        "tunnelName": "access-corp-db",
+        "network": "office",
+        "domain": "db",
+        "port": 3306,
+        "kind": "remote",
+        "source": "config"
+      }
+    ]
+  }
+}
+```
+
+语义要点：
+
+- `observing=false` 表示当前没有 `node` 主题订阅者，**不是错误**；此时所有 `kind=remote` 的 Node 为 `unknown/not_observing`，`ip`/`mac` 省略，`lastChangedAtMs=0`。
+- `nodes` 只包含 `kind=remote` 的 Node，按 `(network, domain)` 排序；本机 Node 不重复建模（见 `/networks`）。
+- `dependencies` 包含全部 target 为 `vtcp://` 的 tunnel，按 `(tunnelName, network, domain)` 排序；`kind=self/unsupported` 不产生 Node。
+- 快照生成时会与当前 `/networks` 状态对账：link 不在线时 Node **MUST** 为 `unknown/link_not_online`，不会沿用旧 `online`。
+- `state`/`reason`/`kind`/`source` 的取值见 [NodeDTO](#nodedto) 与 [DependencyDTO](#dependencydto)。
+- 响应与 `lastError` 不包含 `authcode`、`authRef`、userinfo 或原始 tunnel URL。
 
 ---
 
@@ -651,13 +710,15 @@ token 存在时 `?token=` 查询参数必填（webview 无法自定义 WS 请求
 ```json
 {
   "action": "subscribe",
-  "topics": ["hub", "network", "service", "stream"]
+  "topics": ["hub", "network", "service", "stream", "node"]
 }
 ```
 
 - 可随时重发，全量替换订阅集；重发时已订阅主题不重复快照，新增主题补发快照
 - `topics` 为空数组表示退订全部
-- 可选主题：`hub`、`network`、`service`、`stream`；未知主题不产生快照
+- 可选主题：`hub`、`network`、`service`、`stream`、`node`；未知主题不产生快照
+- `node` 主题是 **消费者驱动观测**：第一个订阅者出现时激活远端 Node presence 观测，最后一个订阅者消失（重发 subscribe 不含 `node`、空数组、连接断开）时停止。REST `/nodes` 与 `resync` 都不会激活观测；v1 `events` 订阅（即使只订阅 `node.presence`）也不会
+- 激活观测后，若只存在于配置中的 idle link 上有远端 Node 依赖，Watch 会触发该 link 的懒连接；这是产品行为，不是安全边界变化
 
 **主题级重同步**：客户端检测到 seq 空洞或本地状态异常时，请求服务端重发快照（无论是否已订阅）：
 
@@ -703,7 +764,7 @@ token 存在时 `?token=` 查询参数必填（webview 无法自定义 WS 请求
 
 ### 可靠性与背压
 
-- 事件分两类投递策略：**可靠事件**（生命周期/状态类：`*.snapshot`、`stream.opened`、`stream.closed`、`network.state`、`service.status`、`hub.stopped`）客户端缓冲区满时服务端会**主动断开该连接**（客户端重连后走快照+增量恢复，不会静默丢事件）；**可丢弃事件**（计数器/速率类：`stream.stats`、`network.stats`、`service.stats`）缓冲区满时丢旧；stats 类事件无变化不发帧，丢失后由 ≤30s 的全量锚点帧兜底收敛
+- 事件分两类投递策略：**可靠事件**（生命周期/状态类：`*.snapshot`、`stream.opened`、`stream.closed`、`network.state`、`service.status`、`node.presence`、`hub.stopped`）客户端缓冲区满时服务端会**主动断开该连接**（客户端重连后走快照+增量恢复，不会静默丢事件）；**可丢弃事件**（计数器/速率类：`stream.stats`、`network.stats`、`service.stats`）缓冲区满时丢旧；stats 类事件无变化不发帧，丢失后由 ≤30s 的全量锚点帧兜底收敛
 - 客户端发送缓冲区为 256 条消息
 - 并发 WebSocket 客户端上限为 64；超限握手返回 **503**（`too many websocket clients`），避免无界连接消耗内存与广播扇出成本
 - 慢客户端踢除是幂等的：多个广播并发命中同一满缓冲时只触发一次断连
@@ -712,16 +773,17 @@ token 存在时 `?token=` 查询参数必填（webview 无法自定义 WS 请求
 
 ### 事件类型
 
-#### 快照事件（hub/network/service/stream `.snapshot`）
+#### 快照事件（hub/network/service/stream/node `.snapshot`）
 
 协议 v2。客户端订阅主题或发送 `resync` 时服务端立即回发，作为该主题的状态基线：
 
 | 事件 | 载荷 |
 |------|------|
-| `hub.snapshot` | Agent 状态全量：`running` / `mode` / `version` / `commit` / `protocol` / `startedAtMs` / `configPath` / `configError`。`mode`、`configError` 在进程生命周期内不变；uptime 不随事件发送，由 `startedAtMs` 客户端自行换算 |
+| `hub.snapshot` | Agent 状态全量：`running` / `mode` / `version` / `commit` / `protocol` / `startedAtMs` / `configPath` / `configError` / `features`。`mode`、`configError` 在进程生命周期内不变；uptime 不随事件发送，由 `startedAtMs` 客户端自行换算 |
 | `network.snapshot` | `NetworkStateDTO[]` 全量（与 REST `/networks` 一致，过滤内置 `tcp4`/`tcp6`） |
 | `service.snapshot` | `ServiceStateDTO[]` 全量 |
 | `stream.snapshot` | 各网络活跃流的扁平数组（`StreamStateDTO`，含 `network` 字段、速率与归属服务标注）。**已关闭流历史不进推送通道**，排障查询仍用 REST `/streams` |
+| `node.snapshot` | `NodeSnapshotDTO` 全量（与 REST `/nodes` 的 Data 完全同构）：`observing` / `nodes` / `dependencies`。客户端收到后**整体替换**本地集合 |
 
 ```json
 {
@@ -731,10 +793,54 @@ token 存在时 `?token=` 查询参数必填（webview 无法自定义 WS 请求
   "seq": 0,
   "data": {
     "running": true, "mode": "normal", "version": "v1.2.0", "commit": "abc1234",
-    "protocol": 3, "startedAtMs": 1708243200000, "configPath": "/abs/path/active-config.json"
+    "protocol": 3, "startedAtMs": 1708243200000, "configPath": "/abs/path/active-config.json",
+    "features": ["node-presence"]
   }
 }
 ```
+
+#### node.snapshot / node.presence
+
+`node-presence` 能力（additive，`protocol` 仍为 3）的远端 Node 上下线事件。只有声明了该 feature 的客户端才应订阅 `node` 主题。
+
+`node.snapshot`：全量权威快照，data 与 `GET /nodes` 的 Data 完全同构。发送时机：首个 `node` 订阅者激活观测后（先于任何 `node.presence`）、`resync`、依赖图变化（runtime `POST /tunnels` 成功/卸载）、link 恢复在线且 Watch 重新建立后、观测重新激活后。
+
+```json
+{
+  "type": "node.snapshot",
+  "timestamp": 1708243200123,
+  "topic": "node",
+  "seq": 9,
+  "data": {
+    "observing": true,
+    "nodes": [ { "network": "office", "domain": "db", "state": "online", "ip": 7, "lastChangedAtMs": 1708243200123 } ],
+    "dependencies": [ { "tunnelId": "...", "tunnelName": "access-corp-db", "network": "office", "domain": "db", "port": 3306, "kind": "remote", "source": "config" } ]
+  }
+}
+```
+
+- 客户端语义：**整体替换** `nodes` 与 `dependencies`，不要与旧集合合并
+- `seq` 表示"本快照已覆盖 ≤ 该 seq 的增量事件"；空洞检测与 `resync` 规则同其它主题
+
+`node.presence`：增量状态迁移，data 为发生变化的 Node 数组（只推送状态/原因/`ip`/`mac`/`lastChangedAtMs` 有变化的 Node，无变化不发帧）：
+
+```json
+{
+  "type": "node.presence",
+  "timestamp": 1708243200456,
+  "topic": "node",
+  "seq": 10,
+  "data": {
+    "nodes": [ { "network": "office", "domain": "db", "state": "offline", "lastChangedAtMs": 1708243200456 } ]
+  }
+}
+```
+
+- 客户端按 `(network, domain)` **upsert**，整条 `NodeDTO` 替换本地副本
+- 新增/删除依赖只通过 `node.snapshot` 表达；新增 Node 的 `node.snapshot` **先于**该 Node 的 `node.presence`
+- link 变为非在线时，该 link 下所有 Node 批量置为 `unknown/link_not_online`（重连恢复前为 `unknown/subscribing`），**不得**沿用旧 `online`
+- Watch 失败时批量置为 `unknown/watch_failed` 并携带脱敏 `lastError`；服务端按指数退避重试（1s 起，上限 60s），成功/链路切换时重置
+- `node.presence` 是可靠事件：慢客户端缓冲满时服务端断连（与其它可靠事件一致），客户端重连后走 `node.snapshot` 恢复；不会静默丢迁移
 
 #### network.state
 
@@ -1037,6 +1143,66 @@ token 存在时 `?token=` 查询参数必填（webview 无法自定义 WS 请求
 | `domain` | string | 目标域名 |
 | `result` | string | 延迟值或错误信息 |
 | `usedServices` | []string | 依赖此域名的服务列表 |
+
+### NodeDTO
+
+远端 Node 的观测状态（`node-presence`）。本机 Node 不在此建模，见 `/networks`。
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `network` | string | link alias，对应 `/networks.name` |
+| `domain` | string | relay 命名空间内归一化后的节点名（小写） |
+| `state` | string | `online` / `offline` / `unknown` |
+| `reason` | string | 仅 `unknown` 携带：`not_observing` / `link_not_online` / `link_unavailable` / `subscribing` / `watch_failed` |
+| `ip` | uint16 | relay 分配的虚拟 IP；仅 `online` 携带，`0`/省略表示未知 |
+| `mac` | string | relay 握手看到的 MAC；仅 `online` 携带，可能为空，不代表可信设备身份 |
+| `lastChangedAtMs` | int64 | sidecar 观测到最近一次状态/字段变化时刻（Unix 毫秒）；`unknown/not_observing` 时为 0 |
+| `lastError` | string | 仅 `watch_failed` 携带；已脱敏（不含 authcode/userinfo/原始 URL） |
+
+`state` 语义：
+
+| state | 含义 |
+|-------|------|
+| `online` | link 在线、该 link 的 Watch 已生效、relay 快照/事件表示该 domain 已注册 |
+| `offline` | link 在线、Watch 已生效、relay 明确表示该 domain 未注册（含从未上线过） |
+| `unknown` | sidecar 暂时无法给出权威状态；看 `reason` |
+
+`reason` 优先级（观测激活时）：`link_unavailable` > `link_not_online` > `watch_failed` > `subscribing`；观测未激活时统一 `not_observing`。link 不在线时 **MUST NOT** 报 `offline`（否则会把本机断网误读为远端节点离线）；`ip`/`mac` 在非 `online` 状态一律清空。
+
+### DependencyDTO
+
+一条 tunnel target 侧的 Node 依赖。同一 `(network, domain)` 被多个 tunnel 引用时，Node 只出现一次、dependency 出现多条。
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `tunnelId` | string | tunnel id；静态配置为 UUID，runtime 挂载按请求原样 |
+| `tunnelName` | string | tunnel name（等于 service name） |
+| `network` | string | target 使用的 link alias |
+| `domain` | string | remote：归一化 domain；self：本机 `as`；unsupported：原始 host |
+| `port` | uint16 | target 端口 |
+| `kind` | string | `remote` / `self` / `unsupported` |
+| `reason` | string | 仅 `unsupported` 携带：`virtual_ip` / `invalid_domain` / `missing_link` |
+| `source` | string | `config`（启动时 canonical config）或 `runtime`（`POST /tunnels`） |
+
+`kind` 语义：
+
+| kind | 含义 | 是否有 Node |
+|------|------|------------|
+| `remote` | target 是合法远端 domain，已纳入 presence 观测 | 是 |
+| `self` | target 指向本机 Node（`links[alias].as`、`local`、`localhost`） | 否；用 `/networks` 的 link 状态 |
+| `unsupported` | target 是数字虚拟 IP、非法 domain 或 link 缺失，presence 无法按 domain 订阅 | 否 |
+
+依赖只从 **target** 推导：`listen=vtcp://...` 的 host 在运行时被忽略（只取 port），绝不产生依赖；`socks5://` 与物理 `tcp://` target 也不产生依赖。
+
+### NodeSnapshotDTO
+
+`GET /api/v1/nodes` 的 Data 与 WS `node.snapshot` 的 data 完全同构：
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `observing` | bool | 是否有 `node` 主题订阅者（观测已激活） |
+| `nodes` | NodeDTO[] | 远端 Node 全量，按 `(network, domain)` 排序 |
+| `dependencies` | DependencyDTO[] | 全部 target vtcp 依赖，按 `(tunnelName, network, domain)` 排序 |
 
 ---
 

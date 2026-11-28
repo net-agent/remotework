@@ -43,12 +43,13 @@ var (
 
 // Config 服务器运行时选项（与文件配置解耦，由调用方组装）
 type Config struct {
-	Listen              string // 监听地址，缺省 127.0.0.1:8080；":0" 表示端口自选
-	PollInterval        int    // 网络/服务轮询间隔（秒），缺省 5
-	StreamStatsInterval int    // 数据流快照推送间隔（秒），缺省 1
-	Token               string // Bearer token，空表示 standalone 开放模式
-	AllowNonLoopback    bool   // 显式允许非回环监听（仍强制要求 Token）
-	Meta                Meta   // /status 元信息
+	Listen              string   // 监听地址，缺省 127.0.0.1:8080；":0" 表示端口自选
+	PollInterval        int      // 网络/服务轮询间隔（秒），缺省 5
+	StreamStatsInterval int      // 数据流快照推送间隔（秒），缺省 1
+	Token               string   // Bearer token，空表示 standalone 开放模式
+	AllowNonLoopback    bool     // 显式允许非回环监听（仍强制要求 Token）
+	Meta                Meta     // /status 元信息
+	Features            []string // additive 能力声明；nil 时取默认值（当前仅 node-presence）
 }
 
 // Meta 通过 /status 对外回报的进程元信息
@@ -74,6 +75,7 @@ type Server struct {
 	allowNonLoopback bool
 	nonLoopback      atomic.Bool
 	meta             Meta
+	features         []string
 	startedAt        time.Time
 
 	addr atomic.Value // string，实际绑定地址，Start 成功后可读
@@ -122,6 +124,15 @@ func New(backend Backend, cfg Config, log *slog.Logger) *Server {
 	meter := newStreamMeter()
 	resolver := newClientProcResolver()
 
+	features := cfg.Features
+	if features == nil {
+		// 仅当后端实现了可选的 Node 观测能力时才声明 node-presence；
+		// 未实现的后端（如自定义 Backend）/nodes 返回空快照，且不激活观测。
+		if _, ok := backend.(NodeBackend); ok {
+			features = []string{FeatureNodePresence}
+		}
+	}
+
 	s := &Server{
 		backend:          backend,
 		log:              log,
@@ -130,6 +141,7 @@ func New(backend Backend, cfg Config, log *slog.Logger) *Server {
 		token:            cfg.Token,
 		allowNonLoopback: cfg.AllowNonLoopback,
 		meta:             cfg.Meta,
+		features:         features,
 		startedAt:        time.Now(),
 		meter:            meter,
 		resolver:         resolver,
@@ -138,6 +150,13 @@ func New(backend Backend, cfg Config, log *slog.Logger) *Server {
 		pingSem:          make(chan struct{}, pingMaxConcurrent),
 		listPorts:        utils.ListListeningPorts,
 		poller:           NewStatePoller(backend, wsHub, meter, resolver, time.Duration(pollInterval)*time.Second, time.Duration(statsInterval)*time.Second),
+	}
+	// node 主题订阅者计数变化驱动观测生命周期：0→1 激活，1→0 停止。
+	wsHub.onTopicSubscribers = func(topic string, count int) {
+		if topic != TopicNode {
+			return
+		}
+		s.observeNodes(count > 0)
 	}
 	s.server = &http.Server{
 		Addr:              listen,
@@ -256,6 +275,7 @@ func (s *Server) registerRoutes() {
 
 	r.HandleFunc("/status", s.handleStatus).Methods("GET")
 	r.HandleFunc("/networks", s.handleNetworks).Methods("GET")
+	r.HandleFunc("/nodes", s.handleNodes).Methods("GET")
 	r.HandleFunc("/services", s.handleServices).Methods("GET")
 	r.HandleFunc("/system/listening-ports", s.handleListeningPorts).Methods("GET")
 	r.HandleFunc("/streams", s.handleStreams).Methods("GET")
@@ -350,6 +370,12 @@ func (s *Server) releasePingSlot() {
 	<-s.pingSem
 }
 
+// Broadcast 供后端/插件推送可靠 WS 事件（node.snapshot / node.presence 等）。
+// 与内部事件走同一 WSHub：主题 seq 单调递增，慢客户端由重连+快照恢复。
+func (s *Server) Broadcast(eventType string, data interface{}) {
+	s.wsHub.Broadcast(eventType, data)
+}
+
 // Addr 返回实际绑定的监听地址；Start 成功前返回空串
 func (s *Server) Addr() string {
 	if v, ok := s.addr.Load().(string); ok {
@@ -363,6 +389,10 @@ func (s *Server) Addr() string {
 // （Catalog 退订通道是否关闭由 kernel 决定，此处不能假设）。
 func (s *Server) Stop() {
 	s.stopOnce.Do(func() {
+		// 观测生命周期先于 WS 关闭收敛：停止 Watch/重试并把 Node 置回
+		// unknown/not_observing，避免关闭过程中残留观测 goroutine。
+		s.observeNodes(false)
+
 		// 先广播 hub.stopped 并留出发送窗口，比轮询检测更即时
 		s.wsHub.Broadcast("hub.stopped", map[string]interface{}{})
 		time.Sleep(100 * time.Millisecond)

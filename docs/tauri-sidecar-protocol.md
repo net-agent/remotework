@@ -83,6 +83,8 @@ sidecar 以 `-log-format=json` 运行时，stdout 每行 **MUST** 是一个独�
 {"type":"fatal","stage":"config|bind","error":"..."}
 ```
 
+`ready` **MAY** 携带 additive 的 `features` 数组（如 `{"type":"ready",...,"features":["node-presence"]}`）；Host **MUST** 忽略未知字段，不影响握手。
+
 **日志记录**（slog JSON，含 `level` 与 `msg` 字段，无 `type`）：
 
 ```json
@@ -127,13 +129,15 @@ Host                                     sidecar
   "protocol": 3,
   "startedAtMs": 1708243200000,
   "configPath": "/abs/path/active-config.json",
-  "configError": ""
+  "configError": "",
+  "features": ["node-presence"]
 }
 ```
 
 - `mode` 为 `degraded` 时 `configError` **MUST** 非空。
 - v3 起 `uptimeMs` 由 `startedAtMs`（Unix 毫秒）取代，uptime 由 Host 自行换算。
 - Host 健康检查与 Frontend 关于页/降级引导均 **MUST** 使用本端点。
+- `features` 是 additive 能力声明（自 node-presence 起引入），旧客户端 **MUST** 忽略未知值，`protocol` **MUST NOT** 因新增 feature 升版。当前声明的唯一值是 `node-presence`，表示 sidecar 同时实现了 `GET /api/v1/nodes` 与 WebSocket `node` 主题；只有两者都可用时才允许声明。声明后 `/nodes` **MUST** 始终可用（正常/降级模式均返回快照，降级模式为空依赖图）。
 
 ### 6.2 优雅停止 `POST /api/v1/stop`
 
@@ -203,6 +207,7 @@ sidecar **MUST NOT** 为热挂载提供任何形式的持久化。
 1. 本协议版本 `protocol: 3`，sidecar 在 `ready` 消息与 `/api/v1/status` 中均 **MUST** 携带。
    - v2 新增（additive）：WS 主题订阅/快照/序列号与流生命周期即时事件。
    - v3 变更（**breaking**，Host 必须配套升级）：DTO 移除时间派生字段——`aliveMs`（网络/流）与 `uptimeMs`（/status）删除，存活时长由 `startedAtMs`/`createdAtMs`/`closedAtMs` 换算；`stream.stats` 改为增量 upsert 语义（仅携带状态变化的流，`full=true` 锚点帧整体替换该网络活跃流集合，无变化不发帧）；`network.stats`/`service.stats` 无变化同样不发帧。stats 类锚点间隔 ≤30s。
+   - `node-presence` 新增（additive，**不升版**）：`/status` 与 `hub.snapshot` 新增 `features`；新增只读 `GET /api/v1/nodes` 与 WS `node` 主题（`node.snapshot` / `node.presence`）。`protocol` 保持 3，Host 无需改动；`ready` 行 **MAY** 携带 `features`，Host **MUST** 忽略未知字段。只有同时实现 REST 与 WS 契约的 sidecar 才允许声明该 feature。
 2. sidecar 的 `version`/`commit` **MUST** 经 `-ldflags -X` 在构建期注入。
 3. Host 对 `protocol` 高于自身支持上限的 sidecar **MUST** 报错提示升级，**MUST NOT** 尝试兼容未知协议。
 4. Host 不再以 stderr 文本特征（如 `"invalid run-mode"`）探测二进制能力。

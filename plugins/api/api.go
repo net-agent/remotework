@@ -31,15 +31,19 @@ const (
 type Options struct {
 	Token string   // Bearer token，空表示 standalone 开放模式
 	Meta  api.Meta // /status 元信息
+	// Config 是启动时的 canonical config：Node 依赖只从这里推导（单一配置语义来源）。
+	// 降级模式（配置整体不可解析）传 nil，/nodes 返回空依赖图。
+	Config *configv2.CanonicalConfig
 }
 
 // Plugin api 观察器插件
 type Plugin struct {
-	cfg     configv2.APIInfo
-	onStop  func()
-	opts    Options
-	backend *backend
-	server  *api.Server
+	cfg              configv2.APIInfo
+	onStop           func()
+	opts             Options
+	backend          *backend
+	server           *api.Server
+	presencePumpStop func()
 }
 
 // New 创建 api 插件；onStop 为请求停止宿主的回调（由 cmd 注入）
@@ -76,13 +80,70 @@ func (p *Plugin) Init(c *kernel.Context) error {
 		Token:               p.opts.Token,
 		AllowNonLoopback:    p.cfg.AllowNonLoopback,
 		Meta:                p.opts.Meta,
+		Features:            []string{api.FeatureNodePresence},
 	}, c.Logger())
+
+	// Node presence 管理器：依赖来自 canonical config；link 能力经 kernel 动态查找。
+	// broadcast 走 api.Server 的 WSHub（可靠事件，慢客户端由重连+快照恢复）。
+	p.backend.nodes = newNodePresenceManager(nodePresenceManagerConfig{
+		config:       p.opts.Config,
+		log:          c.Logger().With("module", "api.nodes"),
+		provider:     p.backend.presenceNetwork,
+		networkState: p.backend.networkState,
+		broadcast:    func(eventType string, data interface{}) { p.server.Broadcast(eventType, data) },
+	})
+
+	// 转发 link 状态变化与运行时 tunnel 卸载事件到 presence 管理器。
+	netCh, unsubNet := bus.SubscribeTopic(128, netflex.TopicState)
+	catCh, unsubCat := catalog.Subscribe(128)
+	pumpDone := make(chan struct{})
+	p.presencePumpStop = func() {
+		close(pumpDone)
+		unsubNet()
+		unsubCat()
+	}
+	go p.runPresencePump(pumpDone, netCh, catCh)
+
 	c.DeferCleanup(func(ctx context.Context) error {
+		// 先停事件泵；Server.Stop 内部会先 ObserveNodes(false)（停止 Watch 意图与
+		// 重试），再关闭 WS。最后再等待 presence 后台 goroutine 收尾，避免可用的
+		// API 被卡住的 Watch 等待拖延。
+		if p.presencePumpStop != nil {
+			p.presencePumpStop()
+		}
 		p.backend.running.Store(false)
 		p.server.Stop()
+		p.backend.nodes.Stop()
 		return nil
 	})
 	return nil
+}
+
+// runPresencePump 把内核事件翻译为 presence 管理器的输入；非阻塞、可退出。
+func (p *Plugin) runPresencePump(done <-chan struct{}, netCh <-chan kernel.DomainEvent, catCh <-chan kernel.Event) {
+	for netCh != nil || catCh != nil {
+		select {
+		case <-done:
+			return
+		case evt, ok := <-netCh:
+			if !ok {
+				netCh = nil
+				continue
+			}
+			if se, ok := evt.Payload.(netflex.StateEvent); ok {
+				p.backend.nodes.OnNetworkState(se.Network, se.New)
+			}
+		case evt, ok := <-catCh:
+			if !ok {
+				catCh = nil
+				continue
+			}
+			if evt.Kind != kernel.EventUnloaded || !strings.HasPrefix(evt.Plugin, tunnelNamePrefix) {
+				continue
+			}
+			p.backend.nodes.RemoveRuntimeTunnel(strings.TrimPrefix(evt.Plugin, tunnelNamePrefix))
+		}
+	}
 }
 
 func (p *Plugin) Start(c *kernel.Context) error {
@@ -108,11 +169,55 @@ type backend struct {
 	onStop  func()
 	log     *slog.Logger
 	running atomic.Bool
+	nodes   *nodePresenceManager
 }
 
 var _ api.StreamAnnotator = (*backend)(nil)
+var _ api.Backend = (*backend)(nil)
+var _ api.NodeBackend = (*backend)(nil)
 
 func (b *backend) IsRunning() bool { return b.running.Load() }
+
+// GetNodeSnapshot 返回 Node 观测快照；未初始化时返回空依赖图（feature 仍可用）。
+func (b *backend) GetNodeSnapshot() api.NodeSnapshotDTO {
+	if b.nodes == nil {
+		return api.NodeSnapshotDTO{Nodes: []api.NodeDTO{}, Dependencies: []api.DependencyDTO{}}
+	}
+	return b.nodes.Snapshot()
+}
+
+// ObserveNodes 由 WS node 主题订阅者计数驱动；非阻塞。
+func (b *backend) ObserveNodes(observe bool) {
+	if b.nodes == nil {
+		return
+	}
+	b.nodes.Observe(observe)
+}
+
+// presenceNetwork 穿透 ReportingNetwork 装饰器取底层网络实现的可选 presence 能力。
+func (b *backend) presenceNetwork(network string) (vnet.PresenceNetwork, bool) {
+	mnet, ok := kernel.Lookup[vnet.Network](b.ctx, network)
+	if !ok {
+		return nil, false
+	}
+	p, ok := unwrapNetwork(mnet).(vnet.PresenceNetwork)
+	return p, ok
+}
+
+// networkState 读取 link 当前会话状态；网络插件不存在或不可用时返回 ok=false。
+func (b *backend) networkState(network string) (string, bool) {
+	mnet, ok := kernel.Lookup[vnet.Network](b.ctx, network)
+	if !ok {
+		return "", false
+	}
+	if rp, ok := mnet.(interface{ Report() vnet.NetworkReport }); ok {
+		return rp.Report().State, true
+	}
+	if mp, ok := unwrapNetwork(mnet).(vnet.NetworkMetaProvider); ok {
+		return mp.Meta().State, true
+	}
+	return "", false
+}
 
 func (b *backend) GetAllNetworkState() ([]vnet.NetworkReport, error) {
 	var reports []vnet.NetworkReport
@@ -300,7 +405,14 @@ func (b *backend) MountLink(alias string, link configv2.LinkSpec) error {
 	if err := b.catalog.Load(p); err != nil {
 		return err
 	}
-	return b.waitSettled(p.Info().Name)
+	if err := b.waitSettled(p.Info().Name); err != nil {
+		return err
+	}
+	// POST /links 本身不产生 Node；只登记 alias/as，供后续 runtime tunnel 推导。
+	if b.nodes != nil {
+		b.nodes.AddRuntimeLink(alias, link.As)
+	}
+	return nil
 }
 
 func (b *backend) MountTunnel(spec configv2.TunnelSpec) error {
@@ -308,7 +420,14 @@ func (b *backend) MountTunnel(spec configv2.TunnelSpec) error {
 	if err := b.catalog.Load(p); err != nil {
 		return err
 	}
-	return b.waitSettled(p.Info().Name)
+	if err := b.waitSettled(p.Info().Name); err != nil {
+		return err
+	}
+	// 仅成功进入 Running 后才纳入依赖图；失败/未就绪不产生 Node。
+	if b.nodes != nil {
+		b.nodes.AddRuntimeTunnel(spec)
+	}
+	return nil
 }
 
 const waitSettledPollInterval = 20 * time.Millisecond

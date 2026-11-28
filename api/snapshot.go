@@ -30,6 +30,8 @@ func (s *Server) snapshotOf(topic string) (eventType string, data interface{}, o
 		return "service.snapshot", s.serviceSnapshot(), true
 	case TopicStream:
 		return "stream.snapshot", s.streamSnapshot(), true
+	case TopicNode:
+		return EventNodeSnapshot, s.nodeSnapshot(), true
 	}
 	return "", nil, false
 }
@@ -38,14 +40,15 @@ func (s *Server) snapshotOf(topic string) (eventType string, data interface{}, o
 // mode/configError 在进程生命周期内不变，version/commit/protocol/configPath 同为不变量，
 // 客户端以快照为准即可，无需 hub.mode 类变更事件。
 type hubSnapshotData struct {
-	Running     bool   `json:"running"`
-	Mode        string `json:"mode"`
-	Version     string `json:"version"`
-	Commit      string `json:"commit"`
-	Protocol    int    `json:"protocol"`
-	StartedAtMs int64  `json:"startedAtMs"` // API 服务器启动时刻；uptime 由客户端自行换算
-	ConfigPath  string `json:"configPath"`
-	ConfigError string `json:"configError,omitempty"`
+	Running     bool     `json:"running"`
+	Mode        string   `json:"mode"`
+	Version     string   `json:"version"`
+	Commit      string   `json:"commit"`
+	Protocol    int      `json:"protocol"`
+	StartedAtMs int64    `json:"startedAtMs"` // API 服务器启动时刻；uptime 由客户端自行换算
+	ConfigPath  string   `json:"configPath"`
+	ConfigError string   `json:"configError,omitempty"`
+	Features    []string `json:"features,omitempty"`
 }
 
 func (s *Server) hubSnapshot() hubSnapshotData {
@@ -58,6 +61,7 @@ func (s *Server) hubSnapshot() hubSnapshotData {
 		StartedAtMs: s.startedAt.UnixMilli(),
 		ConfigPath:  s.meta.ConfigPath,
 		ConfigError: redactText(s.meta.ConfigError),
+		Features:    s.features,
 	}
 }
 
