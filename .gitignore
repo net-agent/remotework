@@ -12,3 +12,4 @@ cmd/traces-logs/
 cmd/traces
 
 .DS_Store
+.cache/
