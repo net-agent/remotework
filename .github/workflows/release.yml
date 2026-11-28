@@ -3,6 +3,7 @@ name: Release
 # 发布以 git tag 为唯一事实源：推送 vX.Y.Z 即触发测试、交叉编译、
 # 校验和生成与 GitHub Release 归档。tag 名注入 main.version，
 # 提交短 SHA 注入 main.commit（/api/v1/status 与 ready 控制行回报该版本）。
+# 稳定版发布成功后自动调用 deploy.yml 部署到 VPS；预发布 tag 只发 Release，不自动上线。
 "on":
   push:
     tags:
@@ -27,7 +28,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.24.x'
+          go-version: '1.25.x'
           cache: true
 
       - name: Validate tag
@@ -77,7 +78,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.24.x'
+          go-version: '1.25.x'
           cache: true
 
       - name: Build
@@ -137,3 +138,15 @@ jobs:
           body_path: release-notes.md
           fail_on_unmatched_files: true
           prerelease: ${{ contains(github.ref_name, '-') }}
+
+  deploy:
+    name: deploy / production
+    needs: release
+    # 仅稳定版自动上线；预发布 tag 需要手动 dispatch deploy.yml。
+    # 显式检查 needs 结果，避免 release 失败时仍然触达线上。
+    if: ${{ needs.release.result == 'success' && !contains(github.ref_name, '-') }}
+    uses: ./.github/workflows/deploy.yml
+    with:
+      tag: ${{ github.ref_name }}
+    secrets: inherit
+

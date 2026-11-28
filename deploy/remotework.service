@@ -1,0 +1,50 @@
+# Remotework 服务端 systemd 单元。
+#
+# 安装（见 docs/deploy.md）：
+#   sudo install -m 644 deploy/remotework.service /etc/systemd/system/remotework.service
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now remotework
+#
+# 单元是服务生命周期的唯一事实源：解析配置、优雅关停、崩溃拉起都交给 systemd，
+# 部署脚本（deploy/remote-apply.sh）只负责替换 ExecStart 指向的二进制。
+[Unit]
+Description=Remotework relay server
+Documentation=https://github.com/net-agent/remotework
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=remotework
+Group=remotework
+WorkingDirectory=/opt/remotework
+
+# 可选：配置里的 authRef/authcodeRef 从环境变量解析；文件不存在时忽略。
+EnvironmentFile=-/etc/remotework/remotework.env
+
+ExecStart=/opt/remotework/remote -mode server -c /etc/remotework/server.json
+
+# 进程内关停预算为 35s（Drain + 插件清理），这里留 5s 余量；
+# 超过后 systemd 发 SIGKILL。端口占用、配置错误等启动失败交给 Restart 兜底。
+KillSignal=SIGTERM
+TimeoutStopSec=40s
+Restart=on-failure
+RestartSec=2s
+
+LimitNOFILE=65535
+
+# 最小权限加固：只读文件系统、不获得新权限、无家目录。
+# 服务不需要写盘——日志走 journald，配置只读，因此无需 ReadWritePaths。
+# 注意：不限制 RestrictAddressFamilies（Go 的 net 包在部分路径上会用 netlink）。
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

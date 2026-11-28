@@ -1,0 +1,190 @@
+name: Deploy
+
+# 部署到生产 VPS。两个入口：
+#   1) release.yml 在 Release 发布成功后自动调用（workflow_call）——"打 tag 即上线"；
+#   2) Actions 页面手动 Run workflow（workflow_dispatch）——可指定任意历史 tag 重新部署或回滚。
+#
+# 需要的一次性配置见 docs/deploy.md：VPS 上的 systemd 单元 + 部署账号 + sudo 白名单，
+# 以及仓库的 Secrets（SSH 私钥 / known_hosts）与 Variables（主机、用户、端口等）。
+"on":
+  workflow_call:
+    inputs:
+      tag:
+        description: '要部署的 release tag（vX.Y.Z）'
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要部署的 release tag（如 v2.0.0；填旧版本即为回滚）'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: deploy ${{ inputs.tag }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # 同一时间只允许一个部署在跑，后到的排队而不是插队，避免两个版本交错替换。
+    concurrency:
+      group: deploy-vps
+      cancel-in-progress: false
+    # 需要在仓库 Settings → Environments 里可选地给 production 配审批人（Manual approval）。
+    environment:
+      name: production
+      url: https://github.com/${{ github.repository }}/releases/tag/${{ inputs.tag }}
+    env:
+      TAG: ${{ inputs.tag }}
+      HOST: ${{ vars.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+      PORT: ${{ vars.DEPLOY_PORT || '22' }}
+      INSTALL_DIR: ${{ vars.INSTALL_DIR || '/opt/remotework' }}
+      SERVICE_NAME: ${{ vars.SERVICE_NAME || 'remotework' }}
+      HEALTH_TCP: ${{ vars.HEALTH_TCP }}
+    steps:
+      - name: Validate inputs
+        run: |
+          set -euo pipefail
+          if [[ ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::非法 tag: ${TAG}（应形如 v2.0.0）"; exit 1
+          fi
+          [[ -n "${HOST}" ]] || { echo "::error::缺少 vars.DEPLOY_HOST"; exit 1; }
+          [[ -n "${DEPLOY_USER}" ]] || { echo "::error::缺少 vars.DEPLOY_USER"; exit 1; }
+          [[ "${PORT}" =~ ^[0-9]+$ ]] || { echo "::error::vars.DEPLOY_PORT 必须是数字"; exit 1; }
+          [[ "${INSTALL_DIR}" =~ ^/[A-Za-z0-9_./-]+$ ]] || { echo "::error::vars.INSTALL_DIR 必须是绝对路径"; exit 1; }
+          [[ "${INSTALL_DIR}" != "/" ]] || { echo "::error::vars.INSTALL_DIR 不能是根目录"; exit 1; }
+          [[ "${SERVICE_NAME}" =~ ^[A-Za-z0-9_.@-]+$ ]] || { echo "::error::vars.SERVICE_NAME 含非法字符"; exit 1; }
+          if [[ -n "${HEALTH_TCP}" && ! "${HEALTH_TCP}" =~ ^[A-Za-z0-9_.-]+:[0-9]+$ ]]; then
+            echo "::error::vars.HEALTH_TCP 格式应为 host:port（如 127.0.0.1:2040）"; exit 1
+          fi
+          if [[ "${TAG}" == *-* ]]; then
+            echo "::warning::${TAG} 是预发布版本，确认要部署到生产环境"
+          fi
+          echo "目标: ${DEPLOY_USER}@${HOST}:${PORT}  目录: ${INSTALL_DIR}  服务: ${SERVICE_NAME}"
+
+      - name: Set up SSH
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          [[ -n "${SSH_KEY}" ]] || { echo "::error::缺少 secrets.DEPLOY_SSH_KEY"; exit 1; }
+
+          install -d -m 700 "${HOME}/.ssh"
+          printf '%s\n' "${SSH_KEY}" > "${HOME}/.ssh/id_ed25519"
+          chmod 600 "${HOME}/.ssh/id_ed25519"
+          # 提前暴露密钥格式错误（比如粘贴时丢了首尾行）
+          ssh-keygen -y -P "" -f "${HOME}/.ssh/id_ed25519" > /dev/null
+
+          if [[ -n "${KNOWN_HOSTS}" ]]; then
+            printf '%s\n' "${KNOWN_HOSTS}" > "${HOME}/.ssh/known_hosts"
+            chmod 600 "${HOME}/.ssh/known_hosts"
+            strict=yes
+          else
+            echo "::warning::未设置 secrets.DEPLOY_SSH_KNOWN_HOSTS，本次跳过主机指纹校验（不建议长期如此）"
+            strict=accept-new
+          fi
+
+          {
+            echo "Host deploy"
+            echo "  HostName ${HOST}"
+            echo "  User ${DEPLOY_USER}"
+            echo "  Port ${PORT}"
+            echo "  IdentityFile ${HOME}/.ssh/id_ed25519"
+            echo "  IdentitiesOnly yes"
+            echo "  BatchMode yes"
+            echo "  ConnectTimeout 15"
+            echo "  ServerAliveInterval 15"
+            echo "  ServerAliveCountMax 3"
+            echo "  StrictHostKeyChecking ${strict}"
+          } >> "${HOME}/.ssh/config"
+          chmod 600 "${HOME}/.ssh/config"
+
+          ssh -o LogLevel=ERROR deploy true
+          echo "SSH 连通性检查通过"
+
+      - name: Preflight
+        run: |
+          set -euo pipefail
+          if ! ssh -o LogLevel=ERROR deploy 'test -x /usr/local/sbin/remotework-apply'; then
+            echo "::error::VPS 上缺少 /usr/local/sbin/remotework-apply，先按 docs/deploy.md 第 3 步安装"
+            exit 1
+          fi
+          if ! out="$(ssh -o LogLevel=ERROR deploy sudo /usr/local/sbin/remotework-apply --version 2>&1)"; then
+            echo "::error::远端 remotework-apply 无法执行，检查 /etc/sudoers.d/remotework-deploy"
+            echo "${out}"
+            exit 1
+          fi
+          echo "远端部署脚本: ${out}"
+
+      - name: Detect server architecture
+        run: |
+          set -euo pipefail
+          machine="$(ssh -o LogLevel=ERROR deploy uname -m)"
+          case "${machine}" in
+            x86_64|amd64)  arch=amd64 ;;
+            aarch64|arm64) arch=arm64 ;;
+            *) echo "::error::不支持的服务器架构: ${machine}"; exit 1 ;;
+          esac
+          echo "ARCH=${arch}" >> "${GITHUB_ENV}"
+          echo "服务器架构: ${machine} → ${arch}"
+
+      - name: Download release asset
+        env:
+          # github.token 在可复用工作流里也一定可用（不依赖 secrets 传递）
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          asset="remote_${TAG}_linux_${ARCH}"
+          mkdir -p dist
+          gh release download "${TAG}" --repo "${GITHUB_REPOSITORY}" --dir dist \
+            --pattern "${asset}" --pattern checksums.txt
+          # 只校验下载到的那一个资产，其余资产缺失不算失败
+          ( cd dist && sha256sum -c --ignore-missing checksums.txt )
+          sha="$(awk -v f="${asset}" '$2 == f { print $1 }' dist/checksums.txt)"
+          [[ "${sha}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::checksums.txt 中没有 ${asset}"; exit 1; }
+          {
+            echo "ASSET=dist/${asset}"
+            echo "EXPECTED_SHA=${sha}"
+          } >> "${GITHUB_ENV}"
+          echo "待部署: ${asset}（sha256=${sha:0:12}…）"
+
+      - name: Upload and switch
+        run: |
+          set -euo pipefail
+          remote_tmp="/tmp/remote-${TAG}-${ARCH}.upload"
+          scp -q -o LogLevel=ERROR "${ASSET}" "deploy:${remote_tmp}"
+
+          args=(--file "${remote_tmp}" --sha256 "${EXPECTED_SHA}"
+                --service "${SERVICE_NAME}" --binary "${INSTALL_DIR%/}/remote")
+          if [[ -n "${HEALTH_TCP}" ]]; then
+            args+=(--health-tcp "${HEALTH_TCP}")
+          fi
+
+          # 远端只允许经 sudo 白名单执行这个 root 拥有的脚本（见 docs/deploy.md）
+          ssh -o LogLevel=ERROR deploy sudo /usr/local/sbin/remotework-apply "${args[@]}"
+
+      - name: Clean up remote upload
+        if: always()
+        run: |
+          if [[ -n "${TAG:-}" && -n "${ARCH:-}" ]]; then
+            ssh -o LogLevel=ERROR deploy rm -f "/tmp/remote-${TAG}-${ARCH}.upload" || true
+          fi
+
+      - name: Summarize
+        if: success()
+        run: |
+          {
+            echo "### 部署完成"
+            echo ""
+            echo "| 项 | 值 |"
+            echo "| --- | --- |"
+            echo "| 版本 | \`${TAG}\` |"
+            echo "| 主机 | \`${HOST}\` |"
+            echo "| 架构 | \`${ARCH}\` |"
+            echo "| 服务 | \`${SERVICE_NAME}\` |"
+            echo "| sha256 | \`${EXPECTED_SHA:0:12}…\` |"
+          } >> "${GITHUB_STEP_SUMMARY}"
