@@ -97,19 +97,19 @@ func normalizeLink(alias, rawURL string) (LinkSpec, error) {
 
 	q := u.Query()
 
-	// via/keepalive 在 flex v3.1.0 中没有对应能力，接受它们只会造成静默 no-op。
+	// via/keepalive 在 flex v4.0.0 中没有对应能力，接受它们只会造成静默 no-op。
 	// 这里显式拒绝（含空值写法），由 LoadAndCheck 作为坏 link 丢弃。
 	if q.Has("via") {
 		return LinkSpec{}, &ValidationError{
 			Code: ErrViaNotSupported,
-			Message: "option 'via' is not supported by flex v3.1.0; " +
+			Message: "option 'via' is not supported by flex v4.0.0; " +
 				"remove it (upstream relay routing is not implemented)",
 		}
 	}
 	if q.Has("keepalive") {
 		return LinkSpec{}, &ValidationError{
 			Code: ErrKeepaliveNotSupported,
-			Message: "explicit 'keepalive' is not supported by flex v3.1.0; " +
+			Message: "explicit 'keepalive' is not supported by flex v4.0.0; " +
 				"remove it (heartbeat interval is controlled by the runtime)",
 		}
 	}

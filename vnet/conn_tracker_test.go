@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/net-agent/flex/v3/node"
-	"github.com/net-agent/flex/v3/packet"
-	"github.com/net-agent/flex/v3/stream"
+	"github.com/net-agent/flex/v4/node"
+	"github.com/net-agent/flex/v4/packet"
+	"github.com/net-agent/flex/v4/stream"
 )
 
 // mockHalfCloseConn 在 net.Conn 上附加 CloseRead/CloseWrite 标记

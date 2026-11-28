@@ -210,21 +210,21 @@ func validateLinks(cfg *CanonicalConfig, errs *ValidationErrors) map[string]bool
 		}
 
 		// Rule 12: keepalive must be positive; any explicit non-default value
-		// is an unsupported no-op (flex v3.1.0 controls heartbeat internally).
+		// is an unsupported no-op (flex v4.0.0 controls heartbeat internally).
 		switch {
 		case link.Keepalive < 1:
 			add(ErrInvalidKeepalive,
 				fmt.Sprintf("keepalive must be positive, got %d", link.Keepalive))
 		case link.Keepalive != DefaultKeepalive:
 			add(ErrKeepaliveNotSupported,
-				fmt.Sprintf("explicit keepalive %d is not supported by flex v3.1.0; "+
+				fmt.Sprintf("explicit keepalive %d is not supported by flex v4.0.0; "+
 					"use the runtime default %d", link.Keepalive, DefaultKeepalive))
 		}
 
-		// Rule 9: via is not implemented by flex v3.1.0.
+		// Rule 9: via is not implemented by flex v4.0.0.
 		if link.Via != nil {
 			add(ErrViaNotSupported,
-				"option 'via' is not supported by flex v3.1.0; remove it")
+				"option 'via' is not supported by flex v4.0.0; remove it")
 		}
 
 		if ok {

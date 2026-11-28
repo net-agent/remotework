@@ -4,7 +4,7 @@ package nettcp
 import (
 	"context"
 
-	"github.com/net-agent/flex/v3/stream"
+	"github.com/net-agent/flex/v4/stream"
 	"github.com/net-agent/remotework/kernel"
 	"github.com/net-agent/remotework/vnet"
 )

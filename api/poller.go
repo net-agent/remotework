@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/net-agent/flex/v3/stream"
+	"github.com/net-agent/flex/v4/stream"
 )
 
 // statsAnchorInterval stats 类事件的全量锚点间隔：增量/无变化跳过语义下，

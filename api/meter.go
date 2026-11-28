@@ -4,7 +4,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/net-agent/flex/v3/stream"
+	"github.com/net-agent/flex/v4/stream"
 )
 
 // meterMaxMiss 流键连续缺席采样达到该轮数后被淘汰（防泄漏）

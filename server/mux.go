@@ -2,22 +2,51 @@ package server
 
 import (
 	"bufio"
+	"bytes"
 	"log/slog"
 	"net"
 	"sync"
 	"time"
 )
 
-// 分流前的首字节探测超时：连接建立后必须尽快表明协议，
+// 分流前的协议探测超时：连接建立后必须尽快表明协议，
 // 避免未认证的慢速连接长期占用 goroutine/fd。
 const peekTimeout = 5 * time.Second
 
-// muxMaxPending 是分流前同时处理的连接上限。首字节探测/协议分流阶段
+// muxMaxPending 是分流前同时处理的连接上限。协议探测/分流阶段
 // 尚未进入 flex 的准入控制，必须在 mux 层兜住慢速连接洪泛。
 const muxMaxPending = 4096
 
+// peekBufferSize 是分流探测缓冲的大小；HTTP 请求行远小于该值。
+const peekBufferSize = 4096
+
+// httpMethodProbeLen 是 HTTP 方法 + 空格的最大字节数（"OPTIONS " / "CONNECT "）。
+const httpMethodProbeLen = 8
+
+// httpMethodPrefixes 是允许进入 HTTP 分支的请求行前缀（方法名 + 单个空格）。
+//
+// flex v4 的握手首帧是经 PSK 派生的 ChaCha20 流混淆后的 11 字节头，首字节
+// 是随机字节，无法再像 v3 那样用“首字节 < 0x20”区分二进制协议与 HTTP 文本
+// 协议。这里改为白名单：只有已知 HTTP 方法开头才判为 HTTP，其余全部按 flex
+// 处理。随机 flex 握手命中任一前缀的概率不超过 10/2^32（≈2.3e-9），远低于
+// 按“首字节是大写字母”判断的 26/256 误分流率。
+var httpMethodPrefixes = [][]byte{
+	[]byte("GET "),
+	[]byte("POST "),
+	[]byte("PUT "),
+	[]byte("DELETE "),
+	[]byte("HEAD "),
+	[]byte("OPTIONS "),
+	[]byte("TRACE "),
+	[]byte("CONNECT "),
+	[]byte("PATCH "),
+	// PRI 是 HTTP/2 prior-knowledge 请求的固定前言；交给 HTTP 分支拒绝/处理，
+	// 而不是误送进 flex。
+	[]byte("PRI "),
+}
+
 // Mux 单端口多协议分流器
-// 通过 peek 首字节区分 flex 二进制协议（< 0x20）和 HTTP 文本协议
+// 通过 peek 请求行前缀区分 flex 与 HTTP/WebSocket 文本协议
 type Mux struct {
 	listener net.Listener
 	flex     *connChan
@@ -80,10 +109,10 @@ func (m *Mux) handle(conn net.Conn) {
 		_ = tc.SetKeepAlivePeriod(30 * time.Second)
 	}
 
-	// 首字节探测必须有超时；否则客户端连上后不发数据即可长期占用资源。
+	// 协议探测必须有超时；否则客户端连上后不发数据即可长期占用资源。
 	_ = conn.SetReadDeadline(time.Now().Add(peekTimeout))
-	br := bufio.NewReaderSize(conn, 4096)
-	peek, err := br.Peek(1)
+	br := bufio.NewReaderSize(conn, peekBufferSize)
+	isHTTP, err := classifyProtocol(br)
 	if err != nil {
 		m.logger.Warn("peek failed", "remote", conn.RemoteAddr(), "error", err)
 		_ = conn.Close()
@@ -93,11 +122,41 @@ func (m *Mux) handle(conn net.Conn) {
 
 	pc := &peekConn{Conn: conn, reader: br}
 
-	if peek[0] < 0x20 {
-		m.flex.Offer(pc)
-	} else {
+	if isHTTP {
 		m.http.Offer(pc)
+	} else {
+		m.flex.Offer(pc)
 	}
+}
+
+// classifyProtocol 判断连接开头是否为 HTTP 请求行，只 Peek 不消费数据。
+//
+// flex v4 握手首字节随机，因此不能按首字节的数值范围判断；这里只在首字节
+// 可能是 HTTP 方法首字母时继续读取最多 httpMethodProbeLen 字节做前缀匹配。
+// 其余情况立即按 flex 处理，避免为随机二进制协议增加等待。
+func classifyProtocol(br *bufio.Reader) (isHTTP bool, err error) {
+	first, err := br.Peek(1)
+	if err != nil {
+		return false, err
+	}
+	// HTTP 方法区分大小写，且必须以大写字母开头。非大写字母开头的字节流
+	// 不可能是本服务需要的 HTTP 请求（含 WebSocket upgrade）。
+	if first[0] < 'A' || first[0] > 'Z' {
+		return false, nil
+	}
+
+	// 可能是 HTTP：尝试匹配“方法名 + 空格”。Peek 在遇到 EOF/超时时仍会
+	// 返回已缓冲的字节，因此短请求（如 "GET " 后立即半关闭）也能正确判断。
+	prefix, peekErr := br.Peek(httpMethodProbeLen)
+	if peekErr != nil && len(prefix) == 0 {
+		return false, peekErr
+	}
+	for _, methodPrefix := range httpMethodPrefixes {
+		if bytes.HasPrefix(prefix, methodPrefix) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // peekConn 包装 net.Conn，使 peek 过的字节可以被后续正常读取

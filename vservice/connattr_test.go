@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/net-agent/cipherconn"
-	"github.com/net-agent/flex/v3/stream"
+	"github.com/net-agent/flex/v4/stream"
 )
 
 // mockConnIDConn 模拟 tcp 网络的追踪连接（ConnID 结构化接口）

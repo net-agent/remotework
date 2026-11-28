@@ -4,7 +4,7 @@ import (
 	"net"
 	"time"
 
-	"github.com/net-agent/flex/v3/stream"
+	"github.com/net-agent/flex/v4/stream"
 )
 
 // tcpDialTimeout 是本地 TCP 拨号的建连超时

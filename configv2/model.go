@@ -57,7 +57,7 @@ type CanonicalConfig struct {
 }
 
 // DefaultKeepalive 是 flex 运行时内部使用的默认心跳间隔（秒）。
-// 配置层不接受显式 keepalive：flex v3.1.0 没有把该参数下发给 Session 的能力，
+// 配置层不接受显式 keepalive：flex v4.0.0 没有把该参数下发给 Session 的能力，
 // 接受它只会造成“配置了但不生效”的静默 no-op。
 const DefaultKeepalive = 15
 
@@ -70,12 +70,12 @@ type LinkSpec struct {
 	Auth      string   // plain text auth (not recommended for production)
 	AuthRef   string   // secret reference (env:NAME or bare env var name)
 	Keepalive int      // 仅保留默认值 DefaultKeepalive；显式配置已拒绝
-	Via       *ViaSpec // Deprecated: flex v3.1.0 不支持上游路由，Validate 会拒绝
+	Via       *ViaSpec // Deprecated: flex v4.0.0 不支持上游路由，Validate 会拒绝
 }
 
 // ViaSpec describes an upstream relay endpoint for link establishment.
 //
-// Deprecated: flex v3.1.0 没有实现 via 上游路由，Normalize 会直接拒绝该参数；
+// Deprecated: flex v4.0.0 没有实现 via 上游路由，Normalize 会直接拒绝该参数；
 // 保留类型仅用于对历史/程序化构造的 LinkSpec 做防御性校验。
 type ViaSpec struct {
 	Host string // vhostname.alias

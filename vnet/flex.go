@@ -11,10 +11,10 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"github.com/net-agent/flex/v3/node"
-	"github.com/net-agent/flex/v3/packet"
-	"github.com/net-agent/flex/v3/packet/ws"
-	"github.com/net-agent/flex/v3/stream"
+	"github.com/net-agent/flex/v4/node"
+	"github.com/net-agent/flex/v4/packet"
+	"github.com/net-agent/flex/v4/stream"
+	"github.com/net-agent/remotework/flexws"
 	"github.com/net-agent/remotework/utils"
 )
 
@@ -108,7 +108,7 @@ func NewFlexNetworkFromLink(cfg FlexLinkConfig) (Network, error) {
 	}
 
 	if cfg.OnStateChange != nil {
-		// SessionState 枚举定义见 github.com/net-agent/flex/v3/node/session.go
+		// SessionState 枚举定义见 github.com/net-agent/flex/v4/node/session.go
 		// 状态流转: Ready → Idle → Connecting → Online ↔ Connecting → Closed
 		//   Ready      — Session 已创建，Serve 尚未启动
 		//   Idle       — 已进入 Serve loop，等待首次 Listen/Dial 触发
@@ -142,7 +142,7 @@ func buildConnector(scheme, relayURL string) (func() (packet.Conn, error), strin
 			if err != nil {
 				return nil, err
 			}
-			return ws.NewConn(wsConn), nil
+			return flexws.New(wsConn), nil
 		}, relayURL, nil
 
 	case "tcp", "":

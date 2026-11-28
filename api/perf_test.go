@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/net-agent/flex/v3/stream"
+	"github.com/net-agent/flex/v4/stream"
 	"github.com/net-agent/remotework/vnet"
 	"github.com/net-agent/remotework/vservice"
 )

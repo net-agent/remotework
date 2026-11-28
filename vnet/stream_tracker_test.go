@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/net-agent/flex/v3/stream"
+	"github.com/net-agent/flex/v4/stream"
 )
 
 // fakeStreamSource 模拟 flex Node 的流状态读取：closed 为全量环形缓冲，按 pos 增量返回

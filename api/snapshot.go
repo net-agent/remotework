@@ -4,7 +4,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/net-agent/flex/v3/stream"
+	"github.com/net-agent/flex/v4/stream"
 )
 
 // 流生命周期事件合并窗口：窗口内的事件按网络合并为批量广播，

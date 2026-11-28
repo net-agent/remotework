@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/net-agent/flex/v3/stream"
+	"github.com/net-agent/flex/v4/stream"
 	"github.com/net-agent/remotework/api"
 	"github.com/net-agent/remotework/configv2"
 	"github.com/net-agent/remotework/kernel"

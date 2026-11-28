@@ -5,7 +5,7 @@
 >
 > - **文件格式**：支持 JSON/JSONC（`//` 与 `/* */` 注释，含行尾注释）与 TOML，**不支持 YAML**；顶层字段为 `links`、`tunnels`、`pprof`、`api`。未知字段会被严格拒绝。
 > - **authRef / authcodeRef 语义**：二者都是**环境变量引用**（`env:NAME` 或裸 `NAME`），不是任意密钥管理器键名；变量未设置或为空时失败关闭。link 的 `authRef` 优先于明文 `auth`；tunnel 的明文 `authcode` 优先于 `authcodeRef`。
-> - **via / keepalive**：flex v3.1.0 已不支持，校验分别报 `ERR_VIA_NOT_SUPPORTED`、`ERR_KEEPALIVE_NOT_SUPPORTED`；不要再把它们写成可用能力。
+> - **via / keepalive**：flex v4.0.0 已不支持，校验分别报 `ERR_VIA_NOT_SUPPORTED`、`ERR_KEEPALIVE_NOT_SUPPORTED`；不要再把它们写成可用能力。
 > - **authcode/authcodeRef**：只允许用于 `vtcp://` 端点，并且是 **URL query 参数**（`?authcode=` / `?authcodeRef=`），不是 YAML 顶层字段；物理 `tcp://` 端点携带会被 `ERR_AUTHCODE_NOT_ALLOWED` 拒绝。
 > - **tunnel name**：当前实现要求**全局唯一**（`ERR_DUPLICATE_TUNNEL_NAME`），不再是“可重复的用户可读名称”；`id` 仍为 UUID 且唯一。
 > - **容错**：坏 link/tunnel 逐项丢弃，其余条目保留；跨项冲突只在可用条目之间检测。
@@ -54,8 +54,8 @@
   - `as`：**MUST**。节点在该链路虚拟网络中的唯一名称（`vhostname`）。
   - `auth`：MAY。明文认证密钥（生产环境不推荐）。
   - `authRef`：SHOULD。认证密钥引用，**当前实现为环境变量引用**（`env:NAME` 或裸 `NAME`）。未设置/为空时失败关闭；与 `auth` 同时出现时以 `authRef` 为准。不支持任意“密钥管理器键名”。
-  - `keepalive`：**已不支持**。flex v3.1.0 的内部心跳不可通过配置覆盖；显式配置会报 `ERR_KEEPALIVE_NOT_SUPPORTED`。
-  - `via`：**未实现/已不支持**。flex v3.1.0 没有上游 relay 路由能力；显式配置会报 `ERR_VIA_NOT_SUPPORTED`。
+  - `keepalive`：**已不支持**。flex v4.0.0 的内部心跳不可通过配置覆盖；显式配置会报 `ERR_KEEPALIVE_NOT_SUPPORTED`。
+  - `via`：**未实现/已不支持**。flex v4.0.0 没有上游 relay 路由能力；显式配置会报 `ERR_VIA_NOT_SUPPORTED`。
 
 **示例**：
 
@@ -161,13 +161,13 @@
 
 | 参数 | 适用范围 | 规范要求 | 示例 |
 | --- | --- | --- | --- |
-| `via` | Registration URL 查询参数 | **已不支持**；flex v3.1.0 无上游路由，报 `ERR_VIA_NOT_SUPPORTED` | ~~`?via=gateway.office:7000`~~ |
+| `via` | Registration URL 查询参数 | **已不支持**；flex v4.0.0 无上游路由，报 `ERR_VIA_NOT_SUPPORTED` | ~~`?via=gateway.office:7000`~~ |
 | `as` | Registration URL | 注册身份名称，**MUST** | `?as=web-node` |
 | `auth` | Registration URL | 明文认证信息，MAY（生产不推荐） | `?auth=***` |
 | `authRef` | Registration URL | 环境变量引用（`env:NAME` 或裸 `NAME`）；未设置时失败关闭；优先于 `auth` | `?authRef=RELAY_AUTH` |
 | `authcode` | Tunnel URL（仅 `vtcp://`） | `listen` 或 `target` 为 `vtcp://` 时 **MUST** 提供；query 参数 | `?authcode=***` |
 | `authcodeRef` | Tunnel URL（仅 `vtcp://`，推荐） | 环境变量引用；与 `authcode` 二选一，明文 `authcode` 优先；未设置时失败关闭 | `?authcodeRef=VTCP_SERVICE_AUTH` |
-| `keepalive` | Registration URL | **已不支持**；flex v3.1.0 内部管理心跳，报 `ERR_KEEPALIVE_NOT_SUPPORTED` | ~~`?keepalive=10`~~ |
+| `keepalive` | Registration URL | **已不支持**；flex v4.0.0 内部管理心跳，报 `ERR_KEEPALIVE_NOT_SUPPORTED` | ~~`?keepalive=10`~~ |
 
 ---
 
@@ -314,7 +314,7 @@ link:
 9. Registration URL 的 `via` **已不支持**，显式配置报 `ERR_VIA_NOT_SUPPORTED`；不存在“`host.alias:port` 格式校验”这一实现。
 10. 当 `listen` 或 `target` 含 `vtcp://` 时，`authcode` 或 `authcodeRef` **MUST** 以 query 参数二选一提供（`ERR_VTCP_AUTH_REQUIRED`）。
 11. 物理端点（`tcp://` 等）**MUST NOT** 携带 `authcode`/`authcodeRef`（`ERR_AUTHCODE_NOT_ALLOWED`）；`authcodeRef` 未设置/为空时 fail closed。
-12. `keepalive` **已不支持**，显式配置报 `ERR_KEEPALIVE_NOT_SUPPORTED`；flex v3.1.0 内部管理心跳。
+12. `keepalive` **已不支持**，显式配置报 `ERR_KEEPALIVE_NOT_SUPPORTED`；flex v4.0.0 内部管理心跳。
 13. 同一实例内，`listen` 端点 **MUST NOT** 冲突（物理端点按 `scheme + host + port`，vtcp 端点按 `scheme + alias + host + port`）。
 14. 非回环物理监听 + `socks5://` target 时 **MUST** 提供用户名和密码（否则是开放代理，`ERR_SOCKS5_AUTH_REQUIRED`）。
 15. `pprof.listen` **MUST** 为回环地址；`api.listen` 非回环时 **MUST** 显式设置 `api.allowNonLoopback=true`（`ERR_API_NON_LOOPBACK`）。
@@ -345,7 +345,7 @@ links:
 
 推荐报错：
 
-`ERR_VIA_NOT_SUPPORTED: option 'via' is not supported by flex v3.1.0; remove it (upstream relay routing is not implemented)`
+`ERR_VIA_NOT_SUPPORTED: option 'via' is not supported by flex v4.0.0; remove it (upstream relay routing is not implemented)`
 
 ### 7.3 `vtcp` 缺少 `authcode` / `authcodeRef`
 
@@ -419,4 +419,4 @@ links:
 
 推荐报错：
 
-`ERR_KEEPALIVE_NOT_SUPPORTED: explicit keepalive 10 is not supported by flex v3.1.0; use the runtime default 15`
+`ERR_KEEPALIVE_NOT_SUPPORTED: explicit keepalive 10 is not supported by flex v4.0.0; use the runtime default 15`

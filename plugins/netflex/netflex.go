@@ -5,7 +5,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/net-agent/flex/v3/stream"
+	"github.com/net-agent/flex/v4/stream"
 	"github.com/net-agent/remotework/configv2"
 	"github.com/net-agent/remotework/kernel"
 	"github.com/net-agent/remotework/utils"

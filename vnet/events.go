@@ -1,6 +1,6 @@
 package vnet
 
-import "github.com/net-agent/flex/v3/stream"
+import "github.com/net-agent/flex/v4/stream"
 
 // 流生命周期 EventBus 主题，payload 为 StreamEvent。
 // tcp 网络（connTracker）与 flex 网络（node.Trace 钩子）都会发布；

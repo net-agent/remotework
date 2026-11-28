@@ -3,7 +3,7 @@ package vnet
 import (
 	"sync"
 
-	"github.com/net-agent/flex/v3/stream"
+	"github.com/net-agent/flex/v4/stream"
 )
 
 // maxClosedStreamHist 是已关闭流历史的保留上限，对齐 flex 侧环形缓冲容量（1024）

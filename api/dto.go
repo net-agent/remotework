@@ -1,7 +1,7 @@
 package api
 
 import (
-	"github.com/net-agent/flex/v3/stream"
+	"github.com/net-agent/flex/v4/stream"
 	"github.com/net-agent/remotework/utils"
 	"github.com/net-agent/remotework/vnet"
 	"github.com/net-agent/remotework/vservice"

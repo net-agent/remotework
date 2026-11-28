@@ -1,13 +1,20 @@
 package server
 
 import (
+	"bufio"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/net-agent/flex/v4/node"
+	"github.com/net-agent/flex/v4/packet"
+	"github.com/net-agent/flex/v4/switcher"
 )
 
 var testLogger = slog.Default()
@@ -151,6 +158,120 @@ func TestMux_FlexByteBoundary(t *testing.T) {
 		if !flexCalled {
 			t.Fatalf("byte 0x%02X should route to flex", b)
 		}
+	}
+}
+
+func TestMux_FlexRoutingHighFirstByte(t *testing.T) {
+	// flex v4 握手首帧经 ChaCha20 混淆，首字节是随机值；不能仅因为首字节
+	// 落在可打印 ASCII/高位区间就判成 HTTP。
+	cases := [][]byte{
+		{0x41, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07}, // 'A'，但不是 HTTP 方法
+		{0x47, 0x45, 0x21, 0x00, 0x01, 0x02, 0x03, 0x04}, // "GE!"，不是 "GET "
+		{0x80, 0x00, 0xFF, 0x7F, 0x10, 0x20, 0x30, 0x40},
+		{0xFF, 0xFE, 0xFD, 0xFC, 0xFB, 0xFA, 0xF9, 0xF8},
+	}
+	for _, payload := range cases {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var flexCalled bool
+		var wg sync.WaitGroup
+		wg.Add(1)
+
+		m := NewMux(l, testLogger)
+		go func() {
+			conn, err := m.FlexListener().Accept()
+			if err != nil {
+				return
+			}
+			flexCalled = true
+			conn.Close()
+			wg.Done()
+		}()
+		go m.Serve()
+
+		conn, err := net.Dial("tcp", l.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.Write(payload)
+		conn.Close()
+		wg.Wait()
+		l.Close()
+
+		if !flexCalled {
+			t.Fatalf("payload % X should route to flex", payload)
+		}
+	}
+}
+
+func TestClassifyProtocol(t *testing.T) {
+	tests := []struct {
+		name   string
+		input  string
+		isHTTP bool
+	}{
+		{"GET request line", "GET /ws HTTP/1.1\r\nHost: x\r\n\r\n", true},
+		{"POST request line", "POST /api HTTP/1.1\r\n\r\n", true},
+		{"minimal GET prefix", "GET ", true},
+		{"HTTP2 preface", "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", true},
+		{"lowercase method is not HTTP", "get / HTTP/1.1\r\n", false},
+		{"method without space", "GET", false},
+		{"partial method", "G", false},
+		{"binary leading zero", "\x00GET / HTTP/1.1\r\n", false},
+		{"random flex handshake", "\x80\x00\xff\x7f\x10\x20\x30\x40", false},
+		{"uppercase non-method", "HELLO / HTTP/1.1\r\n", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			br := bufio.NewReader(strings.NewReader(tt.input))
+			got, err := classifyProtocol(br)
+			if err != nil {
+				t.Fatalf("classifyProtocol error: %v", err)
+			}
+			if got != tt.isHTTP {
+				t.Fatalf("classifyProtocol(%q) = %v, want %v", tt.input, got, tt.isHTTP)
+			}
+			// 探测不得消费数据：后续读取必须仍从第一个字节开始。
+			peeked, _ := br.Peek(len(tt.input))
+			if string(peeked) != tt.input {
+				t.Fatalf("probe consumed data: got %q, want %q", peeked, tt.input)
+			}
+		})
+	}
+}
+
+func TestMuxRoutesV4HandshakeToSwitcher(t *testing.T) {
+	// flex v4 握手首帧首字节随机；重复建立真实握手，确保分流器始终把
+	// flex 流量交给 switcher，而不是偶然命中 HTTP 分支。
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewMux(l, testLogger)
+	defer m.Close()
+
+	relay := switcher.NewServer("test-password", testLogger, nil)
+	defer relay.Close()
+
+	go func() { _ = m.Serve() }()
+	go func() { _ = relay.Serve(m.FlexListener()) }()
+
+	const attempts = 12 // switcher 默认每 IP 握手突发额度为 40
+	for i := 0; i < attempts; i++ {
+		conn, err := net.Dial("tcp", l.Addr().String())
+		if err != nil {
+			t.Fatalf("dial relay: %v", err)
+		}
+		n, err := node.Connect(packet.NewWithConn(conn), fmt.Sprintf("agent-%02d", i), "", "test-password")
+		if err != nil {
+			conn.Close()
+			t.Fatalf("v4 handshake through mux failed on attempt %d: %v", i, err)
+		}
+		go n.Serve()
+		_ = n.Close()
 	}
 }
 

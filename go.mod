@@ -1,6 +1,6 @@
 module github.com/net-agent/remotework
 
-go 1.24.0
+go 1.25.0
 
 require (
 	github.com/BurntSushi/toml v0.4.1
@@ -8,10 +8,10 @@ require (
 	github.com/gorilla/mux v1.8.1
 	github.com/gorilla/websocket v1.4.2
 	github.com/net-agent/cipherconn v1.0.2
-	github.com/net-agent/flex/v3 v3.1.0
+	github.com/net-agent/flex/v4 v4.0.0
 	github.com/net-agent/socks v1.0.7
 	github.com/shirou/gopsutil/v4 v4.25.7
-	golang.org/x/sys v0.41.0
+	golang.org/x/sys v0.42.0
 )
 
 require (
@@ -22,5 +22,5 @@ require (
 	github.com/tklauser/go-sysconf v0.3.15 // indirect
 	github.com/tklauser/numcpus v0.10.0 // indirect
 	github.com/yusufpapurcu/wmi v1.2.4 // indirect
-	golang.org/x/crypto v0.48.0 // indirect
+	golang.org/x/crypto v0.49.0 // indirect
 )

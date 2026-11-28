@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/net-agent/flex/v3/stream"
+	"github.com/net-agent/flex/v4/stream"
 )
 
 // TestLinkConns_Paired 两端连接均可提取编号时建立配对：

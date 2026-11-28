@@ -14,8 +14,8 @@ import (
 
 	"github.com/gorilla/mux"
 	"github.com/gorilla/websocket"
-	"github.com/net-agent/flex/v3/packet/ws"
-	"github.com/net-agent/flex/v3/switcher"
+	"github.com/net-agent/flex/v4/switcher"
+	"github.com/net-agent/remotework/flexws"
 	"github.com/net-agent/remotework/utils"
 )
 
@@ -120,7 +120,7 @@ func (s *Server) wsHandler() http.HandlerFunc {
 			s.log.Warn("ws upgrade failed", "remote", r.RemoteAddr, "err", err)
 			return
 		}
-		pc := ws.NewConn(c)
+		pc := flexws.New(c)
 		s.log.Info("ws agent connected", "remote", c.RemoteAddr())
 		go func() {
 			if err := s.app.ServeConn(pc); err != nil {
