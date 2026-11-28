@@ -32,9 +32,21 @@ func main() {
 	var flags ClientFlags
 	flags.Parse()
 
+	if flags.ShowVersion {
+		fmt.Println("remotework " + buildInfo())
+		return
+	}
+
 	managedMode = flags.LogFormat == "json"
 	utils.SetFormat(flags.LogFormat)
 	syslog = utils.NewModuleLogger("sys")
+
+	// 启动第一行就带版本：journalctl / 容器日志里能直接确认线上跑的是哪个 tag。
+	syslog.Info("remotework starting",
+		"version", version,
+		"commit", commit,
+		"mode", flags.RunMode,
+	)
 
 	switch flags.RunMode {
 	case "agent":

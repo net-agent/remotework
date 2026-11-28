@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"runtime"
 )
 
 // 构建期经 -ldflags -X 注入的版本信息
@@ -77,4 +78,14 @@ func fatalExit(stage string, code int, err error) {
 	}
 	syslog.Error("fatal", "stage", stage, "err", err)
 	os.Exit(code)
+}
+
+// buildInfo 返回单行构建标识，供 -version 与启动日志使用：
+// "v2.1.0 (abc1234) linux/amd64"；本地 go build（无 ldflags）时为 "dev linux/amd64"。
+func buildInfo() string {
+	s := version
+	if commit != "" {
+		s += " (" + commit + ")"
+	}
+	return s + " " + runtime.GOOS + "/" + runtime.GOARCH
 }
