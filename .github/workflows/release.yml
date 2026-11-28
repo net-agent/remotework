@@ -120,6 +120,19 @@ jobs:
           path: dist
           merge-multiple: true
 
+      - name: Add router-labelled asset
+        working-directory: dist
+        run: |
+          # RT-AX86U Pro（博通 BCM4912 / HND）用户态是 64 位 aarch64，
+          # 构建目标与 linux/arm64 完全相同。这里额外产出一份按型号命名的
+          # 资产（内容逐字节一致），方便按型号下载与核对。
+          src="remote_${GITHUB_REF_NAME}_linux_arm64"
+          dst="remote_${GITHUB_REF_NAME}_linux_arm64_asus-rt-ax86u-pro"
+          test -f "$src" || { echo "::error::缺少 $src"; exit 1; }
+          cp "$src" "$dst"
+          echo "router asset: $dst"
+          sha256sum "$dst"
+
       - name: Generate checksums
         working-directory: dist
         run: |

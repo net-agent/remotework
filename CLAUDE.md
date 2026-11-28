@@ -13,12 +13,13 @@ The desktop client (Tauri 2 + React, hosting the agent as a sidecar via the `api
 ```bash
 make build        # Build for current platform (CGO_ENABLED=0 go build -o dist/remote ./cmd)
 make build-all    # Cross-platform build (bash build.sh, outputs to dist/<date><suffix>/)
+make build-router # ASUS RT-AX86U Pro (linux/arm64, stripped) -> dist/remote_linux_arm64_asus-rt-ax86u-pro
 make test         # go test ./...
 make vet          # go vet ./...
 make fmt          # go fmt ./...
 ```
 
-Entry point is `./cmd` (not root). The build scripts disable CGO for static binaries.
+Entry point is `./cmd` (not root). The build scripts disable CGO for static binaries. The ASUS RT-AX86U Pro target is a model-named `linux/arm64` build (BCM4912/HND, 64-bit user-space); `release.yml` attaches it as `remote_<tag>_linux_arm64_asus-rt-ax86u-pro`, byte-identical to the generic arm64 asset. Router install/init docs: `docs/router-asus-rt-ax86u-pro.md`.
 
 Release is tag-driven: pushing `vX.Y.Z` runs `.github/workflows/release.yml` (test → linux/darwin/windows amd64+arm64 builds → `checksums.txt` → GitHub Release). The tag name and short commit SHA are injected as `main.version`/`main.commit` via `-ldflags -X`, so the API `/status` and the sidecar `ready` line report the release tag. Release notes come from `.github/scripts/release-notes.sh`, which groups commits between the previous and current tag; do not switch back to GitHub's PR-based auto-generated notes.
 

@@ -18,10 +18,13 @@ Remotework只是流量的搬运工，实际的远程控制工具依赖RDP client
 > **协议兼容性**：flex v4 的握手与加密控制面与 v3 不兼容。relay 与 agent 必须同时升级到本版本；v3 agent 无法连接 v4 relay，v4 agent 也无法连接 v3 relay。
 
 ```bash
-make build       # 当前平台，输出 dist/remote
-make build-all   # 全平台交叉编译，输出 dist/<日期><后缀>/
-make test        # 运行全部测试
+make build        # 当前平台，输出 dist/remote
+make build-all    # 全平台交叉编译，输出 dist/<日期><后缀>/
+make build-router # 路由器：ASUS RT-AX86U Pro（linux/arm64，已去符号）
+make test         # 运行全部测试
 ```
+
+路由器产物的构建、安装与开机自启见 [docs/router-asus-rt-ax86u-pro.md](docs/router-asus-rt-ax86u-pro.md)：RT-AX86U Pro 是博通 BCM4912（HND 平台），用户态为 64 位 aarch64，等价于 `linux/arm64` 静态二进制。
 
 ## 运行模式
 
@@ -180,7 +183,7 @@ git tag -a v2.0.0 -m "v2.0.0"
 git push origin v2.0.0
 ```
 
-- 资产命名：`remote_v2.0.0_<os>_<arch>[.exe]`，覆盖 linux/darwin/windows 的 amd64 与 arm64。
+- 资产命名：`remote_v2.0.0_<os>_<arch>[.exe]`，覆盖 linux/darwin/windows 的 amd64 与 arm64；另附 `remote_v2.0.0_linux_arm64_asus-rt-ax86u-pro`（与通用 arm64 资产逐字节相同，按路由器型号命名）。
 - Release 说明由 [.github/scripts/release-notes.sh](.github/scripts/release-notes.sh) 基于 `上一 tag..当前 tag` 的提交历史生成（按 conventional-commit 前缀分组），不依赖 PR 元数据；直接推送的提交也会完整列出。
 - `checksums.txt` 记录全部资产的 SHA-256，下载后可用 `sha256sum -c checksums.txt` 校验。
 - 构建期把 tag 名注入 `main.version`、提交短 SHA 注入 `main.commit`；`/api/v1/status` 与托管模式的 `ready` 控制行都会回报该版本。

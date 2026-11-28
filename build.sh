@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# 该脚本用于实现 golang 程序的跨平台编译，支持 windows、linux、macOS。
+# 该脚本用于实现 golang 程序的跨平台编译，支持 windows、linux、macOS，
+# 以及按型号命名的路由器产物（当前：ASUS RT-AX86U Pro，linux/arm64）。
 # 使用方法：在项目根目录执行 bash build.sh（或 make build-all）
 # 脚本会自动创建一个带日期和版本后缀的目录（如 20251008a），并将所有编译产物放入其中。
 # 任一目标编译失败时脚本立即以退出码 1 结束。
@@ -13,6 +14,11 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 
 # 设置通用编译参数
 GOOS_LIST=("windows" "linux" "darwin")
+# 路由器/嵌入式目标：型号:GOARCH。
+# RT-AX86U Pro 是博通 BCM4912（HND 平台），Asuswrt/Merlin 用户态为 64 位
+# aarch64（Entware 对应 aarch64-k3.10），内核 4.19，因此等价于 linux/arm64；
+# 这里额外产出一份带型号命名的、已去符号的二进制，方便直接分发。
+ROUTER_TARGETS=("asus-rt-ax86u-pro:arm64")
 app="remote"
 srcPath="./cmd"
 baseDistPath="./dist" # 基础输出目录
@@ -94,5 +100,24 @@ for os in "${GOOS_LIST[@]}"; do
   done
 done
 
+# --- 3. 路由器型号产物 ---
+# 与 linux/arm64 目标同一份源码与 GOARCH，仅按型号命名并对二进制去符号
+# （路由器 flash 空间有限，-s -w 可省掉符号表）。
+for spec in "${ROUTER_TARGETS[@]}"; do
+  model="${spec%%:*}"
+  arch="${spec##*:}"
+  bin_name="${app}_linux_${arch}_${model}"
+
+  echo "=> 开始编译 router ${model} (linux/${arch})..."
+  if GOOS=linux GOARCH="${arch}" go build -trimpath -ldflags "${LDFLAGS} -s -w" \
+    -o "${target_dir}/${bin_name}" "${srcPath}"; then
+    echo "   编译成功: ${target_dir}/${bin_name} ($(wc -c < "${target_dir}/${bin_name}") 字节)"
+  else
+    echo "   编译失败: router ${model}" >&2
+    exit 1
+  fi
+done
+
 echo "----------------------------------------"
 echo "全部编译任务完成！"
+echo "路由器产物: ${target_dir}/${app}_linux_arm64_asus-rt-ax86u-pro（可直接拷贝到 /opt/bin 运行）"
