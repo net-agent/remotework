@@ -91,7 +91,11 @@ chmod 755 /opt/bin/remotework
 
 ## 4. 常驻运行（Entware init.d）
 
-Asuswrt 没有 systemd，也没有 cron 常驻；Entware 启动时会执行 `/opt/etc/init.d/S*` 脚本。新建 `S99remotework`（`chmod 755`）：
+Asuswrt 没有 systemd（也没有 `systemctl` / journald），服务生命周期靠 Entware 的 init 脚本：开机时 `/jffs/scripts/post-mount` 调用 `/opt/etc/init.d/rc.unslung`，后者按序执行 `S??*` 的 `start`。先确认这条链路在（标准 Entware 安装器会写），再新建 `S99remotework`：
+
+```bash
+ls -l /jffs/scripts/post-mount && grep rc.unslung /jffs/scripts/post-mount
+```
 
 ```sh
 #!/bin/sh
@@ -143,6 +147,20 @@ chmod 600 /opt/etc/remotework/agent.json /opt/etc/init.d/S99remotework   # 脚�
 tail -f /opt/var/log/remotework.log
 ```
 
+### 4.1 崩溃自愈（可选，推荐）
+
+S99 只在开机（和手动执行）时拉起一次，进程被 OOM 或异常退出后不会自动重启。Asuswrt 自带 `cru`（cron），用每 5 分钟一次的幂等 `start` 兜底：
+
+```sh
+# /jffs/scripts/services-start（没有就新建并 chmod 755）
+cru d remotework 2>/dev/null
+cru a remotework "*/5 * * * * /opt/etc/init.d/S99remotework start >/dev/null 2>&1"
+```
+
+- `start` 内部有 pidfile 判重，进程活着时是 no-op，不会重复拉起。
+- `cru` 的条目**不跨重启保留**，所以写在 `services-start` 里（每次开机/重启服务都会执行）。
+- 确认：`cru l | grep remotework`。
+
 日志首行应能看到版本与模式：
 
 ```
@@ -171,7 +189,7 @@ mv -f /tmp/remotework.new /opt/bin/remotework && chmod 755 /opt/bin/remotework
 ## 6. 注意事项
 
 - **重启会断现有隧道**，对端 agent 会自动重连。
-- 路由器固件升级后 `/opt` 不受影响（在 USB 上）；但升级前建议先 `S99remotework stop`，避免 USB 卸载时进程占用文件。
+- 路由器固件升级后 `/opt` 不受影响（在 USB 上）；但升级前建议先 `S99remotework stop`，避免 USB 卸载时进程占用文件。大版本升级后确认 `/jffs/scripts/post-mount` 与 `services-start` 还在（华硕一般会保留 `/jffs`），必要时重装 Entware。
 - 日志追加写入 `/opt/var/log/remotework.log`，长期运行注意清理或按需截断（`tail -n 500 ... > tmp && mv tmp ...`）。
 - 若 relay 用 `wss://`，需要 CA 证书：`opkg install ca-certificates`，并确认系统时间已通过 NTP 同步；内网 `ws://` 不需要。
 - `/jffs` 只有几十 MB，8 MB 的二进制建议放 `/opt`；`/tmp` 是内存盘，重启即丢。
