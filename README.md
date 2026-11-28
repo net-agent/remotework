@@ -13,7 +13,9 @@ Remotework只是流量的搬运工，实际的远程控制工具依赖RDP client
 
 ## 构建
 
-要求 Go 1.24+。依赖中的 flex 已 pin 到 `github.com/net-agent/flex/v3 v3.1.0`，首次构建时由 Go 模块代理拉取；不需要同级 flex 仓库，也没有 `replace` 指令。
+要求 Go 1.25+。依赖中的 flex 已 pin 到 `github.com/net-agent/flex/v4 v4.0.0`，首次构建时由 Go 模块代理拉取；不需要同级 flex 仓库，也没有 `replace` 指令。
+
+> **协议兼容性**：flex v4 的握手与加密控制面与 v3 不兼容。relay 与 agent 必须同时升级到本版本；v3 agent 无法连接 v4 relay，v4 agent 也无法连接 v3 relay。
 
 ```bash
 make build       # 当前平台，输出 dist/remote
@@ -32,6 +34,13 @@ make test        # 运行全部测试
 | `validate` | 校验配置文件后退出（成功输出 `OK`） |
 
 公共参数为 `-mode agent|server|validate`、`-c <配置文件>`、`-log-format text|json`；旧的 `-home` 参数已移除。
+
+进程启动的第一行日志会打印版本与模式（`remotework starting version=v2.1.0 commit=abc1234 mode=server`），部署后可直接从 `journalctl` 确认线上跑的是哪个 tag。`-version` 打印构建信息后退出：
+
+```bash
+./remote -version
+# remotework v2.1.0 (abc1234) linux/amd64
+```
 
 ```bash
 go run ./cmd -mode validate -c cmd/config_example/agent.json
@@ -91,7 +100,7 @@ go run ./cmd -mode validate -c cmd/config_example/agent.json
 - link 的 `authRef` 与 tunnel 的 `authcodeRef` 都是**环境变量引用**，写法为 `env:NAME` 或裸 `NAME`。进程启动时读取对应环境变量；变量未设置或为空会失败关闭（对应 link/tunnel 被丢弃），不会把引用名字本身当作密钥。
 - link 的 `auth` 是明文密钥；`authRef` 与 `auth` 同时出现时以 `authRef` 为准。
 - tunnel 的 `authcode`/`authcodeRef` 只能出现在 `vtcp://` 端点上。物理 `tcp://` 端点携带这些参数会被拒绝（`ERR_AUTHCODE_NOT_ALLOWED`），避免误以为已加密而实际仍是明文。
-- `keepalive` 与 `via` 已不被 flex v3.1.0 支持，配置校验会分别报告 `ERR_KEEPALIVE_NOT_SUPPORTED`、`ERR_VIA_NOT_SUPPORTED`。
+- `keepalive` 与 `via` 已不被 flex v4.0.0 支持，配置校验会分别报告 `ERR_KEEPALIVE_NOT_SUPPORTED`、`ERR_VIA_NOT_SUPPORTED`。
 
 ## 服务端
 
@@ -111,7 +120,7 @@ go run ./cmd -mode validate -c cmd/config_example/agent.json
 - `server.listen` 必填，且必须是合法的 `host:port`。
 - `server.password` 必填，长度至少 8 个字符。
 - `wsEnable=true` 时 `server.wsPath` 必填，且必须以 `/` 开头。
-- 单端口分流会先探测连接首字节（5s 超时）：Flex 协议进入 relay，HTTP/WebSocket 进入对应 handler；`wsEnable=false` 时 HTTP 连接直接关闭。
+- 单端口分流会探测连接开头的请求行前缀（5s 超时）：已知 HTTP 方法（含 WebSocket upgrade 的 `GET`）进入 HTTP handler，其余按 Flex 二进制协议进入 relay；`wsEnable=false` 时 HTTP 连接直接关闭。flex v4 握手首帧是加密后的随机字节，不能再按首字节数值范围区分协议。
 - HTTP 服务已设置 5s/30s/30s/60s 的读头/读/写/空闲超时。
 
 服务端运行 `-mode server`；收到 SIGINT/SIGTERM 时优雅关闭，第二次信号强制退出（130）。配置错误或端口绑定失败时以非零码退出。
@@ -177,3 +186,18 @@ git push origin v2.0.0
 - 构建期把 tag 名注入 `main.version`、提交短 SHA 注入 `main.commit`；`/api/v1/status` 与托管模式的 `ready` 控制行都会回报该版本。
 - 带后缀的 tag（如 `v2.1.0-rc.1`）会以 prerelease 形式发布。
 - 工作流失败时在 Actions 页面 Re-run jobs 即可重新构建并更新 Release。
+
+## 部署（自动上线）
+
+稳定版 tag 发布成功后，[.github/workflows/deploy.yml](.github/workflows/deploy.yml) 会自动把对应二进制推到 VPS 并重启服务：下载 Release 资产 → 校验 SHA-256 → `scp` → 在服务器上原子替换 → 健康检查，失败自动回滚到上一个二进制。
+
+```bash
+git tag -a v2.1.0 -m "v2.1.0"
+git push origin v2.1.0     # 测试 → 发布 → 自动部署，全程无手工步骤
+```
+
+- 服务器侧由 systemd 托管（[deploy/remotework.service](deploy/remotework.service)），替换逻辑在 [deploy/remote-apply.sh](deploy/remote-apply.sh)：只换二进制，不碰配置文件。
+- 回滚：Actions → Deploy → Run workflow，tag 填旧版本即可；目标版本已在运行时会幂等跳过重启。
+- 预发布 tag 不自动上线，需要手动触发。
+- 一次性初始化（systemd 服务、部署账号、sudo 白名单、Secrets/Variables）见 [docs/deploy.md](docs/deploy.md)。
+- 注意：重启会断开现有中继会话（agent 会自动重连）；跨大版本升级时 relay 与 agent 必须配套升级。
